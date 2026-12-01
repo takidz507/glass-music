@@ -23,4 +23,7 @@ Requires JDK 21 and the Android SDK (compileSdk 36). The APK lands in `app/build
 
 ## Screenshots
 
-Coming soon.
+| Library | Now Playing | Search |
+|---|---|---|
+| ![Library](screenshots/library.jpg) | ![Now Playing](screenshots/now-playing.jpg) | ![Search](screenshots/search.jpg) |
+| Songs, artists, albums, folders — plus the Downloads card and the mini-player with its close button | Back button, artwork, seek bar and full transport controls on one screen | Merged Deezer + iTunes + YouTube search, and free full tracks (Audius / Jamendo) with download |
