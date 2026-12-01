@@ -130,7 +130,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
             // (a 25-track Jamendo reply is ~20 KB).
             connectTimeout = 15_000
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.16 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.17 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
@@ -300,7 +300,7 @@ suspend fun downloadOnlineTrack(
             // v1.3.16 — 30s of no data killed downloads on his stalling
             // connection; 60s matches the resolver.
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.16 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.17 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false

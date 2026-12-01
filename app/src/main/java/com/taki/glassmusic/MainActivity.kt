@@ -327,6 +327,10 @@ fun scanDeviceTracks(context: Context): List<PlayableTrack> {
 class PlayerController(private val app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var player: MediaPlayer? = null
+    // v1.3.17 — true only after onPrepared. togglePlayPause used to call
+    // start() on a still-preparing player, which MediaPlayer answers
+    // with error (-38, 0) INVALID_OPERATION and then never plays.
+    private var playerPrepared = false
 
     // v1.2 — small persisted prefs (likes, recents, rename overrides, EQ,
     // speed, capsule toggle). SharedPreferences, not DataStore: simple,
@@ -653,6 +657,7 @@ class PlayerController(private val app: Application) {
                 return
             }
             player = mp
+            playerPrepared = true // MediaPlayer.create returns prepared
             mp.setVolume(_volume.value, _volume.value)
             _durationMs.value = if (mp.duration > 0) mp.duration else track.durationMs
             mp.setOnCompletionListener { onTrackFinished() }
@@ -664,6 +669,7 @@ class PlayerController(private val app: Application) {
             }
         } else {
             val mp = MediaPlayer()
+            playerPrepared = false
             try {
                 mp.setDataSource(app.applicationContext, track.uri!!)
             } catch (_: Exception) {
@@ -677,9 +683,11 @@ class PlayerController(private val app: Application) {
             mp.setOnCompletionListener { onTrackFinished() }
             mp.setOnErrorListener { _, _, _ ->
                 _isPlaying.value = false
+                playerPrepared = false
                 true
             }
             mp.setOnPreparedListener {
+                playerPrepared = true
                 _durationMs.value = if (mp.duration > 0) mp.duration else track.durationMs
                 attachAudioEffects(mp.audioSessionId)
                 applySpeed()
@@ -751,6 +759,11 @@ class PlayerController(private val app: Application) {
 
     fun togglePlayPause() {
         val mp = player
+        // v1.3.17 — a tap on ▶ while prepareAsync is still running used
+        // to call start() in the Preparing state: error (-38, 0) and the
+        // player never recovers. The track auto-starts in onPrepared,
+        // so an early tap is simply ignored.
+        if (mp != null && !playerPrepared) return
         if (mp == null) {
             // v1.3 — reload the paused online preview, if one is showing.
             _previewTrack.value?.let { playOnlineTrack(it); return }
@@ -1391,10 +1404,14 @@ class PlayerController(private val app: Application) {
      * ignore it. Pausing keeps the player so resume works; playing a
      * library track (loadTrack) clears it.
      */
-    fun playOnlineTrack(track: PlayableTrack) {
+    // v1.3.17 — allowRetry: the onError handler retries once with a
+    // fresh player on the same URL (a tap-race or transient -38 then
+    // recovers silently instead of dying at 0:00).
+    fun playOnlineTrack(track: PlayableTrack, allowRetry: Boolean = true) {
         releaseAudioEffects()
         player?.release()
         player = null
+        playerPrepared = false
         _previewTrack.value = track
         _durationMs.value = track.durationMs
         _progressMs.value = 0
@@ -1420,17 +1437,25 @@ class PlayerController(private val app: Application) {
         // v1.3.16 — this used to swallow every player error silently,
         // so a failed stream looked exactly like "stuck at 0:00" (his
         // 1.3.15 video). Say the error out loud, with MediaPlayer's
-        // codes (e.g. -1004 = network I/O, -110 = timed out).
+        // codes (e.g. -38 = start() in the wrong state, -1004 = network
+        // I/O, -110 = timed out). One silent retry first: a transient
+        // -38 from a tap race recovers instead of dying.
         mp.setOnErrorListener { _, what, extra ->
             _isPlaying.value = false
-            Toast.makeText(
-                app.applicationContext,
-                "Couldn't play this stream (error $what/$extra) — try again.",
-                Toast.LENGTH_LONG,
-            ).show()
+            playerPrepared = false
+            if (allowRetry) {
+                playOnlineTrack(track, allowRetry = false)
+            } else {
+                Toast.makeText(
+                    app.applicationContext,
+                    "Couldn't play this stream (error $what/$extra) — try again.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
             true
         }
         mp.setOnPreparedListener {
+            playerPrepared = true
             _durationMs.value = if (mp.duration > 0) mp.duration else track.durationMs
             attachAudioEffects(mp.audioSessionId)
             applySpeed()
@@ -1447,6 +1472,7 @@ class PlayerController(private val app: Application) {
         } catch (_: Exception) {
             try { mp.release() } catch (_: Exception) { }
             player = null
+            playerPrepared = false
             _previewTrack.value = null
             _isPlaying.value = false
             Toast.makeText(
