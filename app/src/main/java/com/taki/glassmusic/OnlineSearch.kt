@@ -126,9 +126,11 @@ data class OnlineTrack(
 internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
     try {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.13 (Android)")
+            // v1.3.14 — 15s read was tight on his ~2 KB/s connection
+            // (a 25-track Jamendo reply is ~20 KB).
+            connectTimeout = 15_000
+            readTimeout = 60_000
+            setRequestProperty("User-Agent", "GlassMusic/1.3.14 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
@@ -186,9 +188,16 @@ suspend fun fetchAudiusTrending(limit: Int = 25, offset: Int = 0): List<OnlineTr
 
 suspend fun fetchJamendoTrending(clientId: String, limit: Int = 25, offset: Int = 0): List<OnlineTrack> {
     if (clientId.isBlank()) return emptyList()
+    // v1.3.14 — ROOT CAUSE, verified live 2026-12-02: ANY order=
+    // value (popularity_total, downloads_total, listened_total,
+    // releasedate_desc, buzzrate, popularity) makes Jamendo return
+    // results_count 0 — the tab NEVER worked since v1.3.6. Without
+    // order= it returns 25 tracks. include=musicinfo is also dropped:
+    // the parser uses none of its fields and it only inflates the
+    // reply (~23 KB vs ~20 KB for 25 tracks).
     val json = httpGet(
         "https://api.jamendo.com/v3.0/tracks/?client_id=${enc(clientId)}" +
-            "&format=json&limit=$limit&offset=$offset&order=popularity_total&include=musicinfo",
+            "&format=json&limit=$limit&offset=$offset",
     ) ?: return emptyList()
     val out = mutableListOf<OnlineTrack>()
     return try {
@@ -289,7 +298,7 @@ suspend fun downloadOnlineTrack(
         val conn = (URL(track.streamUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.13 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.14 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false
