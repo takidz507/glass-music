@@ -88,7 +88,7 @@ private suspend fun postTokenForm(params: Map<String, String>): JSONObject? =
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                setRequestProperty("User-Agent", "GlassMusic/1.3.18 (Android)")
+                setRequestProperty("User-Agent", "GlassMusic/1.3.19 (Android)")
                 setRequestProperty("Accept", "application/json")
             }
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -143,7 +143,7 @@ suspend fun fetchSpotifyDisplayName(accessToken: String): String? =
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 setRequestProperty("Authorization", "Bearer $accessToken")
-                setRequestProperty("User-Agent", "GlassMusic/1.3.18 (Android)")
+                setRequestProperty("User-Agent", "GlassMusic/1.3.19 (Android)")
                 setRequestProperty("Accept", "application/json")
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null

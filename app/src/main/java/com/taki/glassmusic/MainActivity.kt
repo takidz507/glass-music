@@ -28,6 +28,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -1481,7 +1482,7 @@ class PlayerController(private val app: Application) {
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(exoCache())
             .setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.18 (Android)"),
+                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.19 (Android)"),
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val exo = ExoPlayer.Builder(app.applicationContext)
@@ -1523,9 +1524,21 @@ class PlayerController(private val app: Application) {
                 if (allowRetry) {
                     playOnlineTrack(track, allowRetry = false)
                 } else {
+                    // v1.3.19 — the error NAME alone doesn't say what
+                    // googlevideo answered (403? 404? 400?). Walk the
+                    // cause chain for the real HTTP status: it decides
+                    // the fix (IP problem vs bad URL vs redirect).
+                    val httpStatus = generateSequence(error.cause) { it.cause }
+                        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                        .firstOrNull()?.responseCode
+                    val detail = if (httpStatus != null) {
+                        "HTTP $httpStatus (${error.errorCodeName} ${error.errorCode})"
+                    } else {
+                        "${error.errorCodeName} ${error.errorCode}"
+                    }
                     Toast.makeText(
                         app.applicationContext,
-                        "Couldn't play this stream (${error.errorCodeName} ${error.errorCode}) — try again.",
+                        "Couldn't play this stream ($detail) — try again.",
                         Toast.LENGTH_LONG,
                     ).show()
                 }
