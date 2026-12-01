@@ -128,7 +128,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.11 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.12 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
@@ -289,7 +289,7 @@ suspend fun downloadOnlineTrack(
         val conn = (URL(track.streamUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.11 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.12 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false

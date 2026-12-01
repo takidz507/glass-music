@@ -212,7 +212,8 @@ suspend fun searchInnerTube(query: String, limit: Int = 25): List<OnlineTrack>? 
     // player: retry with the ANDROID client before giving up.
     val first = searchWithClient(query, limit, "WEB_REMIX", innerTubeClientVersion())
     if (!first.isNullOrEmpty()) return first
-    return searchWithClient(query, limit, "ANDROID", "19.09.37")
+    // v1.3.12 — 19.09.37 gets HTTP 400 now; 20.10.37 verified working.
+    return searchWithClient(query, limit, "ANDROID", "20.10.37")
 }
 
 private suspend fun searchWithClient(
@@ -289,13 +290,19 @@ private suspend fun searchWithClient(
  */
 suspend fun resolveInnerTubeStream(videoId: String): String? {
     if (videoId.isBlank()) return null
-    // v1.3.10 — "Couldn't play this YouTube track right now" (his
-    // screenshots): WEB_REMIX sometimes returns no playable stream for
-    // a video (status != OK, no streamingData, ciphered-only formats).
-    // Retry with the ANDROID client before giving up — it often answers
-    // OK where WEB_REMIX doesn't. Same resolver serves play + download.
-    resolveWithClient(videoId, "WEB_REMIX", innerTubeClientVersion())?.let { return it }
-    return resolveWithClient(videoId, "ANDROID", "19.09.37")
+    // v1.3.12 — ROOT CAUSE, verified live 2026-12-01 from this VM:
+    // WEB_REMIX player now returns UNPLAYABLE ("The page needs to be
+    // reloaded.") for EVERY video, and ANDROID 19.09.37 gets HTTP 400
+    // (YouTube rejects outdated client versions) — so the old order
+    // failed on every track. ANDROID 20.10.37 returns OK with direct
+    // audio URLs on all 6 test videos (Quran + mainstream, best
+    // ~142-190k). Order: ANDROID first, then IOS, then WEB_REMIX last.
+    // NOTE: YouTube raises its minimum client version over time — if
+    // playback breaks again, bump these versions first. Same resolver
+    // serves play + download.
+    resolveWithClient(videoId, "ANDROID", "20.10.37")?.let { return it }
+    resolveWithClient(videoId, "IOS", "20.10.37")?.let { return it }
+    return resolveWithClient(videoId, "WEB_REMIX", innerTubeClientVersion())
 }
 
 private suspend fun resolveWithClient(
