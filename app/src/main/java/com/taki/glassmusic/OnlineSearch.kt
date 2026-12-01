@@ -130,7 +130,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
             // (a 25-track Jamendo reply is ~20 KB).
             connectTimeout = 15_000
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.19 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.20 (Android)")
             setRequestProperty("Accept", "application/json")
             // v1.3.18 — gzip (same win as InnerTube: JSON shrinks ~5x).
             setRequestProperty("Accept-Encoding", "gzip")
@@ -308,7 +308,7 @@ suspend fun downloadOnlineTrack(
             // v1.3.16 — 30s of no data killed downloads on his stalling
             // connection; 60s matches the resolver.
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.19 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.20 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false

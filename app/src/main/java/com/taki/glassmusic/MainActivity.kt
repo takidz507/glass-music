@@ -1482,7 +1482,7 @@ class PlayerController(private val app: Application) {
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(exoCache())
             .setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.19 (Android)"),
+                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.20 (Android)"),
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val exo = ExoPlayer.Builder(app.applicationContext)
@@ -1521,26 +1521,46 @@ class PlayerController(private val app: Application) {
             override fun onPlayerError(error: PlaybackException) {
                 _isPlaying.value = false
                 _isBuffering.value = false
-                if (allowRetry) {
-                    playOnlineTrack(track, allowRetry = false)
+                // v1.3.19 — the error NAME alone doesn't say what
+                // googlevideo answered (403? 404? 400?). Walk the cause
+                // chain for the real HTTP status: it decides the fix
+                // (IP problem vs bad URL vs redirect).
+                val httpStatus = generateSequence(error.cause) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                val detail = if (httpStatus != null) {
+                    "HTTP $httpStatus (${error.errorCodeName} ${error.errorCode})"
                 } else {
-                    // v1.3.19 — the error NAME alone doesn't say what
-                    // googlevideo answered (403? 404? 400?). Walk the
-                    // cause chain for the real HTTP status: it decides
-                    // the fix (IP problem vs bad URL vs redirect).
-                    val httpStatus = generateSequence(error.cause) { it.cause }
-                        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-                        .firstOrNull()?.responseCode
-                    val detail = if (httpStatus != null) {
-                        "HTTP $httpStatus (${error.errorCodeName} ${error.errorCode})"
-                    } else {
-                        "${error.errorCodeName} ${error.errorCode}"
-                    }
+                    "${error.errorCodeName} ${error.errorCode}"
+                }
+                fun failToast() {
                     Toast.makeText(
                         app.applicationContext,
                         "Couldn't play this stream ($detail) — try again.",
                         Toast.LENGTH_LONG,
                     ).show()
+                }
+                if (allowRetry && track.id.startsWith("innertube:")) {
+                    // v1.3.20 — the stream URL is bound to the IP that
+                    // resolved it. On mobile data the IP can rotate
+                    // between resolve and play, so googlevideo answers
+                    // 403 to the stale URL (his 1.3.19 screenshot).
+                    // Re-resolve FRESH (new URL, current IP) and retry
+                    // once on it; the old same-URL retry could never
+                    // fix a 403. Only one retry, then the toast.
+                    val videoId = track.id.removePrefix("innertube:")
+                    scope.launch {
+                        val fresh = withContext(Dispatchers.IO) {
+                            resolveInnerTubeStream(videoId, lowBitrate = true)
+                        }
+                        if (fresh != null) {
+                            playOnlineTrack(track.copy(streamUrl = fresh), allowRetry = false)
+                        } else {
+                            failToast()
+                        }
+                    }
+                } else {
+                    failToast()
                 }
             }
         })
