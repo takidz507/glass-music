@@ -1,0 +1,18 @@
+# Glass Music
+
+Free Android music player with a liquid glass design.
+
+- Search Deezer, iTunes and YouTube Music in one merged list — full tracks, no account, no setup
+- Free full tracks from Audius and Jamendo, with in-app download
+- Your own music library: songs, artists, albums, folders, playlists, liked, recently played
+- Downloads live in their own **Downloads** album, separate from your phone's songs
+- Synced lyrics (LRCLIB), equalizer, queue, tag editor, M3U export
+- In-app updates: the app checks GitHub Releases and lets you download + install new versions from Settings → Updates
+
+## Download
+
+Grab the latest APK from the [Releases page](../../releases/latest) — install it directly on your phone, no Play Store needed.
+
+## Screenshots
+
+Coming soon.
