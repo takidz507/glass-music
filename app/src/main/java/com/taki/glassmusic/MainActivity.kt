@@ -1405,6 +1405,11 @@ class PlayerController(private val app: Application) {
             try { mp.release() } catch (_: Exception) { }
             _previewTrack.value = null
             _isPlaying.value = false
+            Toast.makeText(
+                app.applicationContext,
+                "Couldn't play this stream — try again.",
+                Toast.LENGTH_LONG,
+            ).show()
             return
         }
         mp.setVolume(_volume.value, _volume.value)
@@ -1412,8 +1417,17 @@ class PlayerController(private val app: Application) {
             _isPlaying.value = false
             _progressMs.value = _durationMs.value
         }
-        mp.setOnErrorListener { _, _, _ ->
+        // v1.3.16 — this used to swallow every player error silently,
+        // so a failed stream looked exactly like "stuck at 0:00" (his
+        // 1.3.15 video). Say the error out loud, with MediaPlayer's
+        // codes (e.g. -1004 = network I/O, -110 = timed out).
+        mp.setOnErrorListener { _, what, extra ->
             _isPlaying.value = false
+            Toast.makeText(
+                app.applicationContext,
+                "Couldn't play this stream (error $what/$extra) — try again.",
+                Toast.LENGTH_LONG,
+            ).show()
             true
         }
         mp.setOnPreparedListener {
@@ -1435,6 +1449,11 @@ class PlayerController(private val app: Application) {
             player = null
             _previewTrack.value = null
             _isPlaying.value = false
+            Toast.makeText(
+                app.applicationContext,
+                "Couldn't play this stream — try again.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
