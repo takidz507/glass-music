@@ -1,0 +1,11 @@
+# Local SDK / build outputs — never commit.
+local.properties
+.gradle/
+build/
+app/build/
+*.apk
+*.aab
+# IDE
+.idea/
+*.iml
+.kotlin/

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v1.2.2 — home-screen widget description. -->
+    <string name="widget_description">Glass Music player — play, pause and skip from your home screen.</string>
+</resources>

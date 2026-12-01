@@ -1,0 +1,317 @@
+package com.taki.glassmusic
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+// ---------------------------------------------------------------------------
+// v1.3.5 — INNERTUBE (YouTube Music's internal API) — FULL-LENGTH tracks.
+//
+// Unofficial, no official API exists: this emulates the YouTube Music web
+// client, exactly as the public ytmusicapi library does
+// (ytmusicapi.readthedocs.io — "emulates web requests that would occur
+// if you performed the same actions in your web browser").
+//
+// Request shape VERIFIED 2026-12-01 from public sources:
+//  - Base URL: https://music.youtube.com/youtubei/v1/ (ytmusicapi
+//    YTM_BASE_API; also the clibeats ADR-005 doc, which states
+//    "No API key or quota limits for unauthenticated song searches").
+//  - Client: WEB_REMIX, clientVersion "1.<yyyyMMdd>.01.00" (today's UTC
+//    date) — ytmusicapi's initializeContext() builds exactly this; live
+//    responses show e.g. cver 1.20251121.01.00, c WEB_REMIX.
+//  - NO api-key query param: unauthenticated search/player calls work
+//    without one. The well-known WEB_REMIX public key was deliberately
+//    NOT embedded — its exact value could not be verified from a public
+//    source in-session, and it is not required for these calls.
+//  - Endpoints: POST search {context, query}, POST player
+//    {context, videoId}.
+//  - No login, no user setup, no key of ours: the app stays zero-setup.
+//
+// GRACEFUL DEGRADATION (the user's own words: "it's fine if it breaks,
+// other sources still support it"): every function here returns null on
+// ANY failure (network, HTTP error, unexpected JSON, ciphered-only
+// streams). Callers MUST treat null as "YouTube is down right now" and
+// keep showing Deezer + iTunes — never crash, never a blocking error.
+// Stream URLs expire in ~6h, so they are resolved FRESH on every play
+// and every download, never cached or stored.
+// ---------------------------------------------------------------------------
+
+private const val INNERTUBE_BASE = "https://music.youtube.com/youtubei/v1/"
+private const val YTM_ORIGIN = "https://music.youtube.com"
+private const val YTM_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+/** ytmusicapi's WEB_REMIX client version: "1.<today UTC yyyyMMdd>.01.00". */
+private fun innerTubeClientVersion(): String {
+    val today = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyyMMdd"))
+    return "1.$today.01.00"
+}
+
+private fun innerTubeContext(): JSONObject = JSONObject().apply {
+    put(
+        "context",
+        JSONObject().apply {
+            put(
+                "client",
+                JSONObject().apply {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", innerTubeClientVersion())
+                },
+            )
+            put("user", JSONObject())
+        },
+    )
+}
+
+/** POSTs a JSON body, returns the response body on HTTP 200, null on any
+ * failure (network, non-200, timeout, malformed). Never throws. */
+private suspend fun innerTubePost(endpoint: String, body: JSONObject): String? =
+    withContext(Dispatchers.IO) {
+        try {
+            val conn = (URL(INNERTUBE_BASE + endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Origin", YTM_ORIGIN)
+                setRequestProperty("Referer", "$YTM_ORIGIN/")
+                setRequestProperty("User-Agent", YTM_UA)
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+// --- JSON helpers -------------------------------------------------------------
+
+/** Runs of a text object ({runs:[{text}]}) joined; plain strings kept. */
+private fun runsText(o: JSONObject?): String {
+    if (o == null) return ""
+    val runs = o.optJSONArray("runs") ?: return o.optString("text").orEmpty()
+    val sb = StringBuilder()
+    for (i in 0 until runs.length()) {
+        sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+    }
+    return sb.toString()
+}
+
+private fun flexColumnText(item: JSONObject, index: Int): String {
+    val cols = item.optJSONArray("flexColumns") ?: return ""
+    val col = cols.optJSONObject(index)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+        ?: return ""
+    return runsText(col.optJSONObject("text"))
+}
+
+/** "3:45" → 225000 ms; "1:02:03" → 3723000 ms; anything else → 0. */
+private fun parseDurationMs(s: String): Int {
+    val parts = s.trim().split(":")
+    return try {
+        when (parts.size) {
+            2 -> (parts[0].toInt() * 60 + parts[1].toInt()) * 1000
+            3 -> (parts[0].toInt() * 3600 + parts[1].toInt() * 60 + parts[2].toInt()) * 1000
+            else -> 0
+        }
+    } catch (_: Exception) {
+        0
+    }
+}
+
+private val DURATION_RE = Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$")
+
+/** Recursively collects every musicResponsiveListItemRenderer in the
+ * response tree (all shelves: Songs, Videos, Top result…). Artist rows
+ * have no videoId and are dropped by the caller. */
+private fun collectSongItems(node: Any?, out: MutableList<JSONObject>) {
+    when (node) {
+        is JSONObject -> {
+            if (node.has("musicResponsiveListItemRenderer")) {
+                out.add(node.getJSONObject("musicResponsiveListItemRenderer"))
+            }
+            val keys = node.keys()
+            while (keys.hasNext()) {
+                collectSongItems(node.opt(keys.next()), out)
+            }
+        }
+        is JSONArray -> {
+            for (i in 0 until node.length()) collectSongItems(node.opt(i), out)
+        }
+    }
+}
+
+private fun itemVideoId(item: JSONObject): String {
+    // Direct watch endpoint on the row itself.
+    item.optJSONObject("navigationEndpoint")
+        ?.optJSONObject("watchEndpoint")?.optString("videoId")
+        ?.takeIf { it.isNotBlank() }?.let { return it }
+    // Watch endpoint on the title run.
+    val cols = item.optJSONArray("flexColumns")
+    val titleCol = cols?.optJSONObject(0)
+        ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+    val runs = titleCol?.optJSONObject("text")?.optJSONArray("runs")
+    for (i in 0 until (runs?.length() ?: 0)) {
+        runs?.optJSONObject(i)?.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("watchEndpoint")?.optString("videoId")
+            ?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    // Playlist-item payload.
+    item.optJSONObject("playlistItemData")?.optString("videoId")
+        ?.takeIf { it.isNotBlank() }?.let { return it }
+    return ""
+}
+
+private fun itemArtwork(item: JSONObject): String {
+    val thumbs = item.optJSONObject("thumbnail")
+        ?.optJSONObject("musicThumbnailRenderer")
+        ?.optJSONObject("thumbnail")
+        ?.optJSONArray("thumbnails") ?: return ""
+    var best = ""
+    var bestWidth = 0
+    for (i in 0 until thumbs.length()) {
+        val t = thumbs.optJSONObject(i) ?: continue
+        val w = t.optInt("width", 0)
+        val u = t.optString("url").orEmpty()
+        if (u.isNotBlank() && w > bestWidth) {
+            best = u
+            bestWidth = w
+        }
+    }
+    // Upsize the small web thumbs (…=w60-h60-l90-rj → w540-h540).
+    return best.replace(Regex("=w\\d+-h\\d+"), "=w540-h540")
+}
+
+// --- Search -------------------------------------------------------------------
+
+/**
+ * Searches YouTube Music (unauthenticated). Null = InnerTube could not
+ * be reached or answered in an unexpected format; empty = no matches.
+ * Stream URLs are NOT resolved here (they expire in ~6h) — they are
+ * resolved fresh on play/download via resolveInnerTubeStream().
+ */
+suspend fun searchInnerTube(query: String, limit: Int = 25): List<OnlineTrack>? {
+    val body = innerTubeContext().apply { put("query", query) }
+    val json = innerTubePost("search", body) ?: return null
+    return try {
+        val root = JSONObject(json)
+        val items = mutableListOf<JSONObject>()
+        collectSongItems(root, items)
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<OnlineTrack>()
+        for (item in items) {
+            if (out.size >= limit) break
+            val videoId = itemVideoId(item)
+            if (videoId.isBlank() || !seen.add(videoId)) continue
+            val title = flexColumnText(item, 0).ifBlank { continue }
+            // Column 1 is "Artist • Album • Duration" (runs joined, the
+            // duration is the last segment when present).
+            val col1 = flexColumnText(item, 1)
+            val segments = col1.split("•").map { it.trim() }.filter { it.isNotEmpty() }
+            var durationMs = 0
+            var artist = ""
+            if (segments.isNotEmpty()) {
+                val last = segments.last()
+                if (DURATION_RE.matches(last)) {
+                    durationMs = parseDurationMs(last)
+                    artist = segments.dropLast(1).firstOrNull().orEmpty()
+                } else {
+                    artist = segments.firstOrNull().orEmpty()
+                }
+            }
+            out.add(
+                OnlineTrack(
+                    id = "innertube:$videoId",
+                    title = title,
+                    artist = artist.ifBlank { "Unknown artist" },
+                    album = "",
+                    artworkUrl = itemArtwork(item),
+                    // Resolved fresh at play/download time (see above).
+                    streamUrl = "",
+                    durationMs = durationMs,
+                    isFullTrack = true,
+                    source = "YouTube",
+                    webUrl = "https://music.youtube.com/watch?v=$videoId",
+                    // v1.3.5 — the user's order: download for ALL tracks,
+                    // YouTube included (resolved URL, same in-app flow as
+                    // Audius/Jamendo). Previews (Deezer/iTunes 30s) stay
+                    // stream-only.
+                    isDownloadable = true,
+                ),
+            )
+        }
+        out
+    } catch (_: Exception) {
+        null
+    }
+}
+
+// --- Stream resolution ----------------------------------------------------------
+
+/**
+ * Resolves a fresh, playable audio-only stream URL for a YouTube Music
+ * videoId. Prefers itag 140 (m4a 128k), then any audio/mp4, then any
+ * audio formats with a direct URL. Returns null when the track is
+ * unplayable, the response has no direct audio URL (ciphered-only
+ * formats are skipped — deciphering needs base.js and is out of scope),
+ * or InnerTube fails. Never throws. URLs expire in ~6h: resolve fresh
+ * on every play/download, never cache.
+ */
+suspend fun resolveInnerTubeStream(videoId: String): String? {
+    if (videoId.isBlank()) return null
+    val body = innerTubeContext().apply { put("videoId", videoId) }
+    val json = innerTubePost("player", body) ?: return null
+    return try {
+        val root = JSONObject(json)
+        val status = root.optJSONObject("playabilityStatus")?.optString("status")
+        if (status != "OK") return null
+        val streaming = root.optJSONObject("streamingData") ?: return null
+        val adaptive = streaming.optJSONArray("adaptiveFormats")
+        val progressive = streaming.optJSONArray("formats")
+        val candidates = mutableListOf<JSONObject>()
+        for (i in 0 until (adaptive?.length() ?: 0)) {
+            adaptive?.optJSONObject(i)?.let { candidates.add(it) }
+        }
+        for (i in 0 until (progressive?.length() ?: 0)) {
+            progressive?.optJSONObject(i)?.let { candidates.add(it) }
+        }
+        fun directUrl(o: JSONObject): String? =
+            o.optString("url").takeIf { it.isNotBlank() }
+        // v1.3.7 — BEST audio quality: the highest-bitrate audio format
+        // with a direct URL. YouTube's ceiling is itag 141 (AAC 256k,
+        // rare), then Opus 251 (160k); 140 (AAC 128k) is the common
+        // fallback. The JSON "bitrate" field (bps) wins when present,
+        // else the itag map. Audio-only (no video formats), and ciphered
+        // formats (no direct URL) are still skipped.
+        fun audioBitrate(o: JSONObject): Int {
+            val b = o.optInt("bitrate", 0)
+            if (b > 0) return b
+            return when (o.optInt("itag", 0)) {
+                141 -> 256_000
+                256 -> 192_000
+                251 -> 160_000
+                140, 258, 171 -> 128_000
+                250 -> 70_000
+                249 -> 50_000
+                139 -> 48_000
+                else -> 0
+            }
+        }
+        candidates.filter { it.optString("mimeType").startsWith("audio/") }
+            .mapNotNull { o -> directUrl(o)?.let { o to it } }
+            .maxByOrNull { (o, _) -> audioBitrate(o) }
+            ?.second?.let { return it }
+        null
+    } catch (_: Exception) {
+        null
+    }
+}

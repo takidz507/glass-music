@@ -13,6 +13,14 @@ Free Android music player with a liquid glass design.
 
 Grab the latest APK from the [Releases page](../../releases/latest) — install it directly on your phone, no Play Store needed.
 
+## Build from source
+
+```sh
+./gradlew assembleDebug
+```
+
+Requires JDK 21 and the Android SDK (compileSdk 36). The APK lands in `app/build/outputs/apk/debug/`.
+
 ## Screenshots
 
 Coming soon.

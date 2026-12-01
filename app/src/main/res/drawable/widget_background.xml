@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.2.2 — translucent dark glass background for the home-screen widget.
+     v1.3 — pure black (was a violet-tinted #1E1B2E). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#CC000000" />
+    <stroke
+        android:width="1dp"
+        android:color="#40FFFFFF" />
+    <corners android:radius="24dp" />
+</shape>

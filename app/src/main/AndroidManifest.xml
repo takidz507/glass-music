@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- v1.1: read the user's own audio files for the unified Library. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <!-- v1.2: Equalizer / BassBoost on the MediaPlayer audio session. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- v1.2: media notification (MediaSession + MediaStyle). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v1.3: online search (iTunes API), remote artwork, YouTube import.
+         INTERNET is a normal permission — no runtime prompt needed. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- v1.3.9: in-app updates — install the downloaded APK. The system
+         asks the user to allow "Install unknown apps" the first time. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- v1.2.1: Live Updates promotion request — without this permission
+         declared, ColorOS treats the Live Update as an ordinary ongoing
+         notification and never renders a Fluid Cloud / Live Alerts capsule.
+         The permission only exists from Android 16 QPR2; declaring it is
+         correct and harmless on 16.0. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Glass Music"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.GlassMusic">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- v1.2: "Set as default music app" — Android has no official
+                 default-music-player role. These filters make the system
+                 OFFER Glass Music when opening / sharing audio files, and the
+                 Settings entry opens the Default Apps page where the user
+                 picks defaults. The app never claims to set itself directly. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+            <!-- v1.3.3: Spotify OAuth redirect (PKCE) — Spotify's login
+                 page redirects here after the user signs in. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="glassmusic" android:host="callback" />
+            </intent-filter>
+        </activity>
+
+        <!-- v1.2.2: home-screen widget (glass style, play/pause/next). -->
+        <receiver
+            android:name=".GlassMusicWidgetProvider"
+            android:exported="false"
+            android:label="Glass Music">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/glass_music_widget_info" />
+        </receiver>
+
+        <!-- v1.2.2: share M3U playlist exports from the cache dir. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.taki.glassmusic.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+
+</manifest>
