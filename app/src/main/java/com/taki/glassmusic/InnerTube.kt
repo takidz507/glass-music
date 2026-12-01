@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -76,6 +77,12 @@ private fun innerTubeContext(
     )
 }
 
+/** v1.3.15 — last InnerTube failure, in plain words, so the failure
+ * toast can say WHY YouTube didn't answer (timeout / HTTP code /
+ * UNPLAYABLE / no direct audio) instead of guessing from the phone.
+ * Written by innerTubePost / resolveWithClient on every failure. */
+internal var lastResolveFailure: String? = null
+
 /** POSTs a JSON body, returns the response body on HTTP 200, null on any
  * failure (network, non-200, timeout, malformed). Never throws. */
 private suspend fun innerTubePost(endpoint: String, body: JSONObject): String? =
@@ -98,9 +105,16 @@ private suspend fun innerTubePost(endpoint: String, body: JSONObject): String? =
                 setRequestProperty("User-Agent", YTM_UA)
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                lastResolveFailure = "HTTP ${conn.responseCode}"
+                return@withContext null
+            }
             conn.inputStream.bufferedReader().use { it.readText() }
+        } catch (_: SocketTimeoutException) {
+            lastResolveFailure = "timeout"
+            null
         } catch (_: Exception) {
+            lastResolveFailure = "network error"
             null
         }
     }
@@ -344,8 +358,14 @@ private suspend fun resolveWithClient(
     return try {
         val root = JSONObject(json)
         val status = root.optJSONObject("playabilityStatus")?.optString("status")
-        if (status != "OK") return null
-        val streaming = root.optJSONObject("streamingData") ?: return null
+        if (status != "OK") {
+            lastResolveFailure = "playability: $status"
+            return null
+        }
+        val streaming = root.optJSONObject("streamingData") ?: run {
+            lastResolveFailure = "no stream data"
+            return null
+        }
         val adaptive = streaming.optJSONArray("adaptiveFormats")
         val progressive = streaming.optJSONArray("formats")
         val candidates = mutableListOf<JSONObject>()
@@ -381,6 +401,7 @@ private suspend fun resolveWithClient(
             .mapNotNull { o -> directUrl(o)?.let { o to it } }
             .maxByOrNull { (o, _) -> audioBitrate(o) }
             ?.second?.let { return it }
+        lastResolveFailure = "no direct audio URL"
         null
     } catch (_: Exception) {
         null

@@ -130,7 +130,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
             // (a 25-track Jamendo reply is ~20 KB).
             connectTimeout = 15_000
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.14 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.15 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
@@ -298,7 +298,7 @@ suspend fun downloadOnlineTrack(
         val conn = (URL(track.streamUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.14 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.15 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false
@@ -626,8 +626,9 @@ fun SearchScreen(
                 if (url == null) {
                     Toast.makeText(
                         context,
-                        "Couldn't get this YouTube track right now — try again.",
-                        Toast.LENGTH_SHORT,
+                        "Couldn't get this YouTube track right now " +
+                            "(${lastResolveFailure ?: "unknown reason"}) — try again.",
+                        Toast.LENGTH_LONG,
                     ).show()
                     return@launch
                 }
@@ -705,8 +706,9 @@ fun SearchScreen(
             } else {
                 Toast.makeText(
                     context,
-                    "Couldn't play this YouTube track right now — try another result.",
-                    Toast.LENGTH_SHORT,
+                    "Couldn't play this YouTube track right now " +
+                        "(${lastResolveFailure ?: "unknown reason"}) — try another result.",
+                    Toast.LENGTH_LONG,
                 ).show()
             }
         }
