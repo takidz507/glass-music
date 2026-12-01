@@ -128,7 +128,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.10 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.11 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
@@ -289,7 +289,7 @@ suspend fun downloadOnlineTrack(
         val conn = (URL(track.streamUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.10 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.11 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false
@@ -975,8 +975,13 @@ fun SearchScreen(
                 }
             } else {
                 item {
+                    // v1.3.11 — the old text always said Deezer + iTunes,
+                    // even when YouTube full tracks were in the list (his
+                    // screenshot: he could not tell YouTube was searched).
+                    val hasYouTube = results.any { it.source == "YouTube" }
                     Text(
-                        "Results · Deezer + iTunes · 30s previews",
+                        if (hasYouTube) "Results · Deezer + iTunes + YouTube · full tracks downloadable"
+                        else "Results · Deezer + iTunes · 30s previews",
                         color = palette.textMuted,
                         fontSize = 12.sp,
                         fontFamily = InterFamily,

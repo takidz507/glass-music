@@ -206,7 +206,22 @@ private fun itemArtwork(item: JSONObject): String {
  * resolved fresh on play/download via resolveInnerTubeStream().
  */
 suspend fun searchInnerTube(query: String, limit: Int = 25): List<OnlineTrack>? {
-    val body = innerTubeContext().apply { put("query", query) }
+    // v1.3.11 — his Quran search showed Deezer + iTunes only, no YouTube
+    // rows at all: WEB_REMIX search had answered nothing (slow connection),
+    // so no full downloadable version appeared. Same fallback as the
+    // player: retry with the ANDROID client before giving up.
+    val first = searchWithClient(query, limit, "WEB_REMIX", innerTubeClientVersion())
+    if (!first.isNullOrEmpty()) return first
+    return searchWithClient(query, limit, "ANDROID", "19.09.37")
+}
+
+private suspend fun searchWithClient(
+    query: String,
+    limit: Int,
+    clientName: String,
+    clientVersion: String,
+): List<OnlineTrack>? {
+    val body = innerTubeContext(clientName, clientVersion).apply { put("query", query) }
     val json = innerTubePost("search", body) ?: return null
     return try {
         val root = JSONObject(json)
