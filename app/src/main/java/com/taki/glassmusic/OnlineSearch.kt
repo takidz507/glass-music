@@ -128,7 +128,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.12 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.13 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
@@ -289,7 +289,7 @@ suspend fun downloadOnlineTrack(
         val conn = (URL(track.streamUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.12 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.13 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false
@@ -673,6 +673,9 @@ fun SearchScreen(
             return
         }
         scope.launch {
+            // v1.3.13 — resolving can take seconds on a slow connection;
+            // say so immediately, so the tap never looks frozen.
+            Toast.makeText(context, "Loading YouTube track…", Toast.LENGTH_SHORT).show()
             val url = resolveInnerTubeStream(track.id.removePrefix("innertube:"))
             if (url != null) {
                 controller.playOnlineTrack(track.toPlayableTrack().copy(streamUrl = url))

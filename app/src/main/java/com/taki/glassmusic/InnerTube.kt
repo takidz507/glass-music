@@ -1,6 +1,9 @@
 package com.taki.glassmusic
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -84,7 +87,9 @@ private suspend fun innerTubePost(endpoint: String, body: JSONObject): String? =
                 // show 0.08–14 KB/s): the old 8s/10s timeouts failed
                 // outright on big player responses. Longer waits.
                 connectTimeout = 15_000
-                readTimeout = 30_000
+                // v1.3.13 — 30s was not enough for big player responses
+                // (a 22h Quran video) on his ~5 KB/s connection.
+                readTimeout = 60_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
@@ -293,16 +298,40 @@ suspend fun resolveInnerTubeStream(videoId: String): String? {
     // v1.3.12 — ROOT CAUSE, verified live 2026-12-01 from this VM:
     // WEB_REMIX player now returns UNPLAYABLE ("The page needs to be
     // reloaded.") for EVERY video, and ANDROID 19.09.37 gets HTTP 400
-    // (YouTube rejects outdated client versions) — so the old order
-    // failed on every track. ANDROID 20.10.37 returns OK with direct
-    // audio URLs on all 6 test videos (Quran + mainstream, best
-    // ~142-190k). Order: ANDROID first, then IOS, then WEB_REMIX last.
+    // (YouTube rejects outdated client versions). ANDROID 20.10.37
+    // returns OK with direct audio URLs on all test videos (Quran +
+    // mainstream, best ~142-272k).
+    // v1.3.13 — WHY PARALLEL: 1.3.12 still failed on his phone even
+    // though the exact track he tapped ("The Holy Quran Full Version",
+    // 22h long) resolves OK from this VM — the difference is his
+    // connection: the player response is big, and the SEQUENTIAL chain
+    // (up to 30s per client, 90s total) left Now Playing sitting at
+    // 0:00 with no feedback, looking frozen. All three clients now
+    // run at once; the first URL wins and the rest are cancelled.
     // NOTE: YouTube raises its minimum client version over time — if
     // playback breaks again, bump these versions first. Same resolver
     // serves play + download.
-    resolveWithClient(videoId, "ANDROID", "20.10.37")?.let { return it }
-    resolveWithClient(videoId, "IOS", "20.10.37")?.let { return it }
-    return resolveWithClient(videoId, "WEB_REMIX", innerTubeClientVersion())
+    return coroutineScope {
+        val deferreds = listOf(
+            async { resolveWithClient(videoId, "ANDROID", "20.10.37") },
+            async { resolveWithClient(videoId, "IOS", "20.10.37") },
+            async { resolveWithClient(videoId, "WEB_REMIX", innerTubeClientVersion()) },
+        )
+        var result: String? = null
+        val remaining = deferreds.toMutableList()
+        while (result == null && remaining.isNotEmpty()) {
+            result = select {
+                remaining.forEach { d ->
+                    d.onAwait { url ->
+                        if (url == null) remaining.remove(d)
+                        url
+                    }
+                }
+            }
+        }
+        remaining.forEach { it.cancel() }
+        result
+    }
 }
 
 private suspend fun resolveWithClient(
