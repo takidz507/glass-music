@@ -22,6 +22,19 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -105,6 +118,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -331,6 +345,11 @@ class PlayerController(private val app: Application) {
     // start() on a still-preparing player, which MediaPlayer answers
     // with error (-38, 0) INVALID_OPERATION and then never plays.
     private var playerPrepared = false
+    // v1.3.18 — ExoPlayer for ONLINE playback (see playOnlineTrack).
+    private var exoPlayer: ExoPlayer? = null
+    private var exoCache: SimpleCache? = null
+    private val _isBuffering = MutableStateFlow(false)
+    val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()
 
     // v1.2 — small persisted prefs (likes, recents, rename overrides, EQ,
     // speed, capsule toggle). SharedPreferences, not DataStore: simple,
@@ -619,6 +638,12 @@ class PlayerController(private val app: Application) {
                     } catch (_: Exception) {
                     }
                 }
+                exoPlayer?.let {
+                    try {
+                        if (it.isPlaying) _progressMs.value = it.currentPosition.toInt()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
     }
@@ -641,6 +666,9 @@ class PlayerController(private val app: Application) {
         releaseAudioEffects()
         player?.release()
         player = null
+        // v1.3.18 — a library track replaces any online preview: stop
+        // the ExoPlayer too, or the YouTube audio keeps playing over it.
+        releaseExo()
         // v1.3 — a library track replaces any online preview.
         _previewTrack.value = null
         _currentIndex.value = _tracks.value.indexOfFirst { it.id == track.id }
@@ -758,6 +786,15 @@ class PlayerController(private val app: Application) {
     }
 
     fun togglePlayPause() {
+        // v1.3.18 — an online preview plays through ExoPlayer: tapping
+        // ▶ while it buffers is harmless (ExoPlayer just sets
+        // playWhenReady) — no -38 death the way MediaPlayer had it.
+        if (_previewTrack.value != null) {
+            exoPlayer?.let { exo ->
+                if (exo.isPlaying) exo.pause() else exo.play()
+            }
+            return
+        }
         val mp = player
         // v1.3.17 — a tap on ▶ while prepareAsync is still running used
         // to call start() in the Preparing state: error (-38, 0) and the
@@ -975,6 +1012,8 @@ class PlayerController(private val app: Application) {
     }
 
     private fun applySpeed() {
+        // v1.3.18 — speed applies to the ExoPlayer path too.
+        exoPlayer?.setPlaybackSpeed(_speed.value)
         val mp = player ?: return
         try {
             val params = mp.playbackParams ?: PlaybackParams()
@@ -1404,83 +1443,100 @@ class PlayerController(private val app: Application) {
      * ignore it. Pausing keeps the player so resume works; playing a
      * library track (loadTrack) clears it.
      */
-    // v1.3.17 — allowRetry: the onError handler retries once with a
-    // fresh player on the same URL (a tap-race or transient -38 then
-    // recovers silently instead of dying at 0:00).
+    // v1.3.18 — ONLINE playback now runs on ExoPlayer (Media3), NOT
+    // MediaPlayer. MediaPlayer has no buffering control, no retry on
+    // stalls, and dies on state errors (-38); ExoPlayer + a disk cache
+    // is what every serious YouTube app uses, and what makes a flaky
+    // 2-11 KB/s connection usable: a stall pauses and resumes instead
+    // of killing playback, and already-fetched audio replays from
+    // cache instantly. Local library files stay on MediaPlayer.
+    // The buffer is deliberately deep for his connection: playback
+    // starts after 5s of audio is buffered, and waits for 10s after a
+    // rebuffer. One silent retry on error, then an honest toast with
+    // ExoPlayer's real error code.
+    private fun exoCache(): SimpleCache {
+        exoCache?.let { return it }
+        val dir = File(app.cacheDir, "exo-audio-cache")
+        val evictor = LeastRecentlyUsedCacheEvictor(200L * 1024 * 1024)
+        return SimpleCache(dir, evictor, StandaloneDatabaseProvider(app.applicationContext))
+            .also { exoCache = it }
+    }
+
+    private fun releaseExo() {
+        exoPlayer?.let { try { it.release() } catch (_: Exception) { } }
+        exoPlayer = null
+        _isBuffering.value = false
+    }
+
     fun playOnlineTrack(track: PlayableTrack, allowRetry: Boolean = true) {
         releaseAudioEffects()
         player?.release()
         player = null
         playerPrepared = false
+        releaseExo()
         _previewTrack.value = track
         _durationMs.value = track.durationMs
         _progressMs.value = 0
-        val mp = MediaPlayer()
-        try {
-            mp.setDataSource(track.streamUrl)
-        } catch (_: Exception) {
-            try { mp.release() } catch (_: Exception) { }
-            _previewTrack.value = null
-            _isPlaying.value = false
-            Toast.makeText(
-                app.applicationContext,
-                "Couldn't play this stream — try again.",
-                Toast.LENGTH_LONG,
-            ).show()
-            return
-        }
-        mp.setVolume(_volume.value, _volume.value)
-        mp.setOnCompletionListener {
-            _isPlaying.value = false
-            _progressMs.value = _durationMs.value
-        }
-        // v1.3.16 — this used to swallow every player error silently,
-        // so a failed stream looked exactly like "stuck at 0:00" (his
-        // 1.3.15 video). Say the error out loud, with MediaPlayer's
-        // codes (e.g. -38 = start() in the wrong state, -1004 = network
-        // I/O, -110 = timed out). One silent retry first: a transient
-        // -38 from a tap race recovers instead of dying.
-        mp.setOnErrorListener { _, what, extra ->
-            _isPlaying.value = false
-            playerPrepared = false
-            if (allowRetry) {
-                playOnlineTrack(track, allowRetry = false)
-            } else {
-                Toast.makeText(
-                    app.applicationContext,
-                    "Couldn't play this stream (error $what/$extra) — try again.",
-                    Toast.LENGTH_LONG,
-                ).show()
+        _isBuffering.value = true
+        val dataSourceFactory = CacheDataSource.Factory()
+            .setCache(exoCache())
+            .setUpstreamDataSourceFactory(
+                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.18 (Android)"),
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val exo = ExoPlayer.Builder(app.applicationContext)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 60_000, 5_000, 10_000)
+                    .build(),
+            )
+            .build()
+        exoPlayer = exo
+        exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                when (state) {
+                    Player.STATE_BUFFERING -> _isBuffering.value = true
+                    Player.STATE_READY -> {
+                        _isBuffering.value = false
+                        val d = exo.duration
+                        if (d > 0 && d != C.TIME_UNSET) _durationMs.value = d.toInt()
+                        applySpeed()
+                    }
+                    Player.STATE_ENDED -> {
+                        _isPlaying.value = false
+                        _progressMs.value = _durationMs.value
+                    }
+                    Player.STATE_IDLE -> _isBuffering.value = false
+                }
             }
-            true
-        }
-        mp.setOnPreparedListener {
-            playerPrepared = true
-            _durationMs.value = if (mp.duration > 0) mp.duration else track.durationMs
-            attachAudioEffects(mp.audioSessionId)
-            applySpeed()
-            try {
-                mp.start()
-                _isPlaying.value = true
-            } catch (_: Exception) {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _isPlaying.value = isPlaying
+            }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                // Same equalizer as the MediaPlayer path, on ExoPlayer's
+                // session (it exposes audioSessionId too).
+                attachAudioEffects(audioSessionId)
+            }
+            override fun onPlayerError(error: PlaybackException) {
                 _isPlaying.value = false
+                _isBuffering.value = false
+                if (allowRetry) {
+                    playOnlineTrack(track, allowRetry = false)
+                } else {
+                    Toast.makeText(
+                        app.applicationContext,
+                        "Couldn't play this stream (${error.errorCodeName} ${error.errorCode}) — try again.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
-        }
-        player = mp
-        try {
-            mp.prepareAsync()
-        } catch (_: Exception) {
-            try { mp.release() } catch (_: Exception) { }
-            player = null
-            playerPrepared = false
-            _previewTrack.value = null
-            _isPlaying.value = false
-            Toast.makeText(
-                app.applicationContext,
-                "Couldn't play this stream — try again.",
-                Toast.LENGTH_LONG,
-            ).show()
-        }
+        })
+        exo.setMediaSource(
+            ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(MediaItem.fromUri(track.streamUrl)),
+        )
+        exo.playWhenReady = true
+        exo.prepare()
     }
 
     // -- v1.3: search history ---------------------------------------------------
@@ -1803,6 +1859,7 @@ class PlayerController(private val app: Application) {
         releaseAudioEffects()
         player?.release()
         player = null
+        releaseExo()
         scope.cancel()
     }
 }
@@ -2037,6 +2094,7 @@ fun GlassMusicApp(controller: PlayerController) {
     val tracks by controller.tracks.collectAsState()
     val currentIndex by controller.currentIndex.collectAsState()
     val isPlaying by controller.isPlaying.collectAsState()
+    val isBuffering by controller.isBuffering.collectAsState()
     val progressMs by controller.progressMs.collectAsState()
     val durationMs by controller.durationMs.collectAsState()
     val volume by controller.volume.collectAsState()
@@ -2336,6 +2394,7 @@ fun GlassMusicApp(controller: PlayerController) {
                                         controller = controller,
                                         track = track,
                                         isPlaying = isPlaying,
+                                        isBuffering = isBuffering,
                                         progressMs = progressMs,
                                         durationMs = durationMs,
                                         volume = volume,
@@ -2509,6 +2568,7 @@ fun NowPlayingScreen(
     controller: PlayerController,
     track: PlayableTrack,
     isPlaying: Boolean,
+    isBuffering: Boolean,
     progressMs: Int,
     durationMs: Int,
     volume: Float,
@@ -2865,14 +2925,25 @@ fun NowPlayingScreen(
                             .clickable { controller.togglePlayPause() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            if (isPlaying) "Pause" else "Play",
-                            tint = Color.Black,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .then(if (!isPlaying) Modifier.offset(x = (-2).dp) else Modifier),
-                        )
+                        if (isBuffering) {
+                            // v1.3.18 — visible buffering state, so the
+                            // wait never looks frozen and nobody taps ▶
+                            // twice (the old -38 was partly a UX problem).
+                            CircularProgressIndicator(
+                                color = Color.Black,
+                                strokeWidth = 4.dp,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        } else {
+                            Icon(
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                if (isPlaying) "Pause" else "Play",
+                                tint = Color.Black,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .then(if (!isPlaying) Modifier.offset(x = (-2).dp) else Modifier),
+                            )
+                        }
                     }
                     GlassRoundButton(backdrop, size = 56.dp, onClick = { controller.next() }) {
                         Icon(Icons.Filled.SkipNext, "Next", tint = palette.text, modifier = Modifier.size(30.dp))

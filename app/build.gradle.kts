@@ -27,8 +27,8 @@ android {
         applicationId = "com.taki.glassmusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "1.3.17"
+        versionCode = 24
+        versionName = "1.3.18"
     }
 
     if (glassSigningProps.containsKey("storeFile")) {
@@ -113,4 +113,14 @@ dependencies {
     implementation("ir.mahozad.multiplatform:wavy-slider:2.1.0")
     // v1.3 — Coil: remote artwork for online search results / previews.
     implementation(libs.io.coil.kt.coil.compose)
+    // v1.3.18 — ExoPlayer (AndroidX Media3) for ONLINE playback only.
+    // MediaPlayer has no buffering control, no retry on stalls, and dies
+    // on state errors (-38); every serious YouTube app (NewPipe, ViMusic,
+    // InnerTune, SimpMusic) plays through ExoPlayer + a disk cache, which
+    // is what makes flaky connections usable (stall = pause, not death;
+    // replay from cache is instant). Local library files stay on
+    // MediaPlayer — only the online path moves. 1.7.1: stable, and its
+    // POM + Guava transitives are reachable from here (verified).
+    implementation("androidx.media3:media3-exoplayer:1.7.1")
+    implementation("androidx.media3:media3-datasource:1.7.1")
 }

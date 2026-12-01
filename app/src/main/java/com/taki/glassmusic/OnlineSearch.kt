@@ -130,11 +130,19 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
             // (a 25-track Jamendo reply is ~20 KB).
             connectTimeout = 15_000
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.17 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.18 (Android)")
             setRequestProperty("Accept", "application/json")
+            // v1.3.18 — gzip (same win as InnerTube: JSON shrinks ~5x).
+            setRequestProperty("Accept-Encoding", "gzip")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
-        conn.inputStream.bufferedReader().use { it.readText() }
+        val raw = conn.inputStream
+        val stream = if (conn.getHeaderField("Content-Encoding") == "gzip") {
+            java.util.zip.GZIPInputStream(raw)
+        } else {
+            raw
+        }
+        stream.bufferedReader().use { it.readText() }
     } catch (_: Exception) {
         null
     }
@@ -300,7 +308,7 @@ suspend fun downloadOnlineTrack(
             // v1.3.16 — 30s of no data killed downloads on his stalling
             // connection; 60s matches the resolver.
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.17 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.18 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false
@@ -688,7 +696,10 @@ fun SearchScreen(
             // v1.3.13 — resolving can take seconds on a slow connection;
             // say so immediately, so the tap never looks frozen.
             Toast.makeText(context, "Loading YouTube track…", Toast.LENGTH_SHORT).show()
-            val url = resolveInnerTubeStream(track.id.removePrefix("innertube:"))
+            // v1.3.18 — playback resolves LOW bitrate (139/249): the only
+            // itags his 2-11 KB/s connection can sustain. Downloads keep
+            // the best quality (see onDownload).
+            val url = resolveInnerTubeStream(track.id.removePrefix("innertube:"), lowBitrate = true)
             if (url != null) {
                 controller.playOnlineTrack(track.toPlayableTrack().copy(streamUrl = url))
                 return@launch

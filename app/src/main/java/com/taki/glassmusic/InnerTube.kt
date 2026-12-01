@@ -1,15 +1,13 @@
 package com.taki.glassmusic
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.zip.GZIPInputStream
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -103,13 +101,24 @@ private suspend fun innerTubePost(endpoint: String, body: JSONObject): String? =
                 setRequestProperty("Origin", YTM_ORIGIN)
                 setRequestProperty("Referer", "$YTM_ORIGIN/")
                 setRequestProperty("User-Agent", YTM_UA)
+                // v1.3.18 — gzip: the player JSON is 86 KB uncompressed,
+                // 16 KB gzipped (curl-verified on the Quran video). At
+                // 2 KB/s that's 43s -> 8s just to get the link.
+                // HttpURLConnection does NOT decompress for us.
+                setRequestProperty("Accept-Encoding", "gzip")
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                 lastResolveFailure = "HTTP ${conn.responseCode}"
                 return@withContext null
             }
-            conn.inputStream.bufferedReader().use { it.readText() }
+            val raw = conn.inputStream
+            val stream = if (conn.getHeaderField("Content-Encoding") == "gzip") {
+                GZIPInputStream(raw)
+            } else {
+                raw
+            }
+            stream.bufferedReader().use { it.readText() }
         } catch (_: SocketTimeoutException) {
             lastResolveFailure = "timeout"
             null
@@ -307,7 +316,11 @@ private suspend fun searchWithClient(
  * or InnerTube fails. Never throws. URLs expire in ~6h: resolve fresh
  * on every play/download, never cache.
  */
-suspend fun resolveInnerTubeStream(videoId: String): String? {
+// v1.3.18 — lowBitrate: playback on his 2-11 KB/s connection wants the
+// LOWEST bitrate (139 AAC 48k first), while downloads keep the BEST
+// quality (the file is kept). Same resolver serves both; only the pick
+// differs.
+suspend fun resolveInnerTubeStream(videoId: String, lowBitrate: Boolean = false): String? {
     if (videoId.isBlank()) return null
     // v1.3.12 — ROOT CAUSE, verified live 2026-12-01 from this VM:
     // WEB_REMIX player now returns UNPLAYABLE ("The page needs to be
@@ -315,43 +328,25 @@ suspend fun resolveInnerTubeStream(videoId: String): String? {
     // (YouTube rejects outdated client versions). ANDROID 20.10.37
     // returns OK with direct audio URLs on all test videos (Quran +
     // mainstream, best ~142-272k).
-    // v1.3.13 — WHY PARALLEL: 1.3.12 still failed on his phone even
-    // though the exact track he tapped ("The Holy Quran Full Version",
-    // 22h long) resolves OK from this VM — the difference is his
-    // connection: the player response is big, and the SEQUENTIAL chain
-    // (up to 30s per client, 90s total) left Now Playing sitting at
-    // 0:00 with no feedback, looking frozen. All three clients now
-    // run at once; the first URL wins and the rest are cancelled.
+    // v1.3.18 — BACK TO SEQUENTIAL, ANDROID first, IOS fallback only.
+    // The 1.3.13 parallel race (3 clients at once) was a mistake on his
+    // connection: 3 x ~80 KB fighting over one 2 KB/s pipe, and a
+    // cancelled coroutine does NOT abort a blocking HttpURLConnection
+    // read, so the losers kept eating his bandwidth while the audio
+    // tried to buffer. WEB_REMIX is dropped from the player race
+    // entirely — it is dead (UNPLAYABLE always). With gzip the ANDROID
+    // response is ~16 KB, so sequential is fast now.
     // NOTE: YouTube raises its minimum client version over time — if
-    // playback breaks again, bump these versions first. Same resolver
-    // serves play + download.
-    return coroutineScope {
-        val deferreds = listOf(
-            async { resolveWithClient(videoId, "ANDROID", "20.10.37") },
-            async { resolveWithClient(videoId, "IOS", "20.10.37") },
-            async { resolveWithClient(videoId, "WEB_REMIX", innerTubeClientVersion()) },
-        )
-        var result: String? = null
-        val remaining = deferreds.toMutableList()
-        while (result == null && remaining.isNotEmpty()) {
-            result = select {
-                remaining.forEach { d ->
-                    d.onAwait { url ->
-                        if (url == null) remaining.remove(d)
-                        url
-                    }
-                }
-            }
-        }
-        remaining.forEach { it.cancel() }
-        result
-    }
+    // playback breaks again, bump these versions first.
+    return resolveWithClient(videoId, "ANDROID", "20.10.37", lowBitrate)
+        ?: resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)
 }
 
 private suspend fun resolveWithClient(
     videoId: String,
     clientName: String,
     clientVersion: String,
+    lowBitrate: Boolean = false,
 ): String? {
     val body = innerTubeContext(clientName, clientVersion).apply { put("videoId", videoId) }
     val json = innerTubePost("player", body) ?: return null
@@ -397,10 +392,27 @@ private suspend fun resolveWithClient(
                 else -> 0
             }
         }
-        candidates.filter { it.optString("mimeType").startsWith("audio/") }
+        val audio = candidates.filter { it.optString("mimeType").startsWith("audio/") }
             .mapNotNull { o -> directUrl(o)?.let { o to it } }
-            .maxByOrNull { (o, _) -> audioBitrate(o) }
-            ?.second?.let { return it }
+        if (audio.isEmpty()) {
+            lastResolveFailure = "no direct audio URL"
+            return null
+        }
+        if (lowBitrate) {
+            // v1.3.18 — playback pick: the JSON bitrate for itag 251 on
+            // the Quran video is 244k (~30 KB/s needed); the old
+            // max-bitrate pick could never sustain on his 2-11 KB/s.
+            // 139 (AAC 48k, MP4 — also the most compatible container)
+            // first, then Opus 249/250, then 140, then the rest.
+            val order = listOf(139, 249, 250, 140, 251, 256, 141)
+            audio.minByOrNull { (o, _) ->
+                order.indexOf(o.optInt("itag", 0)).takeIf { it >= 0 } ?: 99
+            }?.second?.let { return it }
+        } else {
+            // Download pick: best quality, the file is kept.
+            audio.maxByOrNull { (o, _) -> audioBitrate(o) }
+                ?.second?.let { return it }
+        }
         lastResolveFailure = "no direct audio URL"
         null
     } catch (_: Exception) {
