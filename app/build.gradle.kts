@@ -1,7 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+// Glass Music signing key (his order 2026-12-01: ONE saved key for ALL
+// versions — "وقع كل نسخ لمفاتح واحد واحقظه"). The keystore + password
+// live OUTSIDE the repo at ~/workspace/glass-music-signing/ (durable home,
+// survives VM replacements) and never ship in the public source. When the
+// file is absent (anyone else building from the public repo) the build
+// falls back to default debug signing. SHA-256:
+// 1823e043a9b8cf3b5170c9c368a8ad6d4ba3bc476252e90a0a313bd63661736f
+val glassSigningProps = Properties().apply {
+    val f = file("/home/hatch/workspace/glass-music-signing/signing.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -13,13 +27,28 @@ android {
         applicationId = "com.taki.glassmusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.3.9"
+        versionCode = 16
+        versionName = "1.3.10"
+    }
+
+    if (glassSigningProps.containsKey("storeFile")) {
+        signingConfigs {
+            create("glassMusic") {
+                storeFile = file(glassSigningProps.getProperty("storeFile"))
+                storePassword = glassSigningProps.getProperty("storePassword")
+                keyAlias = glassSigningProps.getProperty("keyAlias")
+                keyPassword = glassSigningProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         debug {
-            // Default debug keystore (debug signing) — installs fine.
+            // Signed with the saved Glass Music key when present, so every
+            // version installs over the previous one.
+            if (glassSigningProps.containsKey("storeFile")) {
+                signingConfig = signingConfigs.getByName("glassMusic")
+            }
         }
         release {
             isMinifyEnabled = false

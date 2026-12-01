@@ -54,15 +54,18 @@ private fun innerTubeClientVersion(): String {
     return "1.$today.01.00"
 }
 
-private fun innerTubeContext(): JSONObject = JSONObject().apply {
+private fun innerTubeContext(
+    clientName: String = "WEB_REMIX",
+    clientVersion: String = innerTubeClientVersion(),
+): JSONObject = JSONObject().apply {
     put(
         "context",
         JSONObject().apply {
             put(
                 "client",
                 JSONObject().apply {
-                    put("clientName", "WEB_REMIX")
-                    put("clientVersion", innerTubeClientVersion())
+                    put("clientName", clientName)
+                    put("clientVersion", clientVersion)
                 },
             )
             put("user", JSONObject())
@@ -77,8 +80,11 @@ private suspend fun innerTubePost(endpoint: String, body: JSONObject): String? =
         try {
             val conn = (URL(INNERTUBE_BASE + endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 10_000
+                // v1.3.10 — his connection is very slow (his screenshots
+                // show 0.08–14 KB/s): the old 8s/10s timeouts failed
+                // outright on big player responses. Longer waits.
+                connectTimeout = 15_000
+                readTimeout = 30_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
@@ -268,7 +274,21 @@ suspend fun searchInnerTube(query: String, limit: Int = 25): List<OnlineTrack>? 
  */
 suspend fun resolveInnerTubeStream(videoId: String): String? {
     if (videoId.isBlank()) return null
-    val body = innerTubeContext().apply { put("videoId", videoId) }
+    // v1.3.10 — "Couldn't play this YouTube track right now" (his
+    // screenshots): WEB_REMIX sometimes returns no playable stream for
+    // a video (status != OK, no streamingData, ciphered-only formats).
+    // Retry with the ANDROID client before giving up — it often answers
+    // OK where WEB_REMIX doesn't. Same resolver serves play + download.
+    resolveWithClient(videoId, "WEB_REMIX", innerTubeClientVersion())?.let { return it }
+    return resolveWithClient(videoId, "ANDROID", "19.09.37")
+}
+
+private suspend fun resolveWithClient(
+    videoId: String,
+    clientName: String,
+    clientVersion: String,
+): String? {
+    val body = innerTubeContext(clientName, clientVersion).apply { put("videoId", videoId) }
     val json = innerTubePost("player", body) ?: return null
     return try {
         val root = JSONObject(json)

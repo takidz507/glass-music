@@ -28,7 +28,7 @@ private suspend fun httpGetBearer(url: String, bearer: String): String? =
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 setRequestProperty("Authorization", "Bearer $bearer")
-                setRequestProperty("User-Agent", "GlassMusic/1.3.9 (Android)")
+                setRequestProperty("User-Agent", "GlassMusic/1.3.10 (Android)")
                 setRequestProperty("Accept", "application/json")
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null

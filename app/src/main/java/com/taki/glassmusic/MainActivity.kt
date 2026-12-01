@@ -93,6 +93,7 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
@@ -2007,6 +2008,18 @@ fun GlassMusicApp(controller: PlayerController) {
     // the tab + overlay across rotation (rememberSaveable, not remember).
     var tab by rememberSaveable { mutableStateOf(1) } // 0 = Now Playing, 1 = Library
     var overlay by rememberSaveable { mutableStateOf(0) } // 0 = none, 1 = Queue, 2 = Settings
+    // v1.3.10 — Library navigation state (tab + album/folder drill-in)
+    // lives here so the Library returns to the exact page you left
+    // (his video: Albums → GlassMusic → Now Playing → Library landed
+    // on the Songs root instead of the GlassMusic album).
+    var libraryTab by remember { mutableStateOf(LibTab.SONGS) }
+    var libraryGroup by remember { mutableStateOf<Pair<LibTab, String>?>(null) }
+    // v1.3.10 — mini-player close: hidden until playback starts again.
+    var miniBarHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(isPlaying) { if (isPlaying) miniBarHidden = false }
+    // v1.3.10 — system back from Now Playing goes to the Library
+    // (the page you were on), instead of leaving the app.
+    BackHandler(enabled = tab == 0 && overlay == 0) { tab = 1 }
     val queue by controller.queue.collectAsState()
     val queuePos by controller.queuePos.collectAsState()
     val upNextCount = (queue.size - queuePos - 1).coerceAtLeast(0)
@@ -2091,6 +2104,8 @@ fun GlassMusicApp(controller: PlayerController) {
                 // v1.2.2 — ONE header, same height in every state (no jump):
                 // main tabs show the title + a full-size 48.dp glass gear;
                 // Queue / Settings show a back arrow + the title instead.
+                // v1.3.10 — Now Playing also gets a back arrow (his video):
+                // it returns to the Library page you were on.
                 // The gear NEVER appears on the Settings screen itself
                 // (user's screenshot: it was there AND the title was
                 // duplicated by the screen's own "← Settings" row — both
@@ -2110,6 +2125,17 @@ fun GlassMusicApp(controller: PlayerController) {
                             .padding(top = 12.dp, bottom = 16.dp),
                     ) {
                         if (ov == 0) {
+                            if (tab == 0) {
+                                IconButton(
+                                    onClick = { tab = 1 },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.ArrowBack, "Back",
+                                        tint = palette.text, modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
                             Text(
                                 text = if (tab == 0) "Now Playing" else if (tab == 1) "Library" else "Search",
                                 color = palette.text,
@@ -2288,6 +2314,12 @@ fun GlassMusicApp(controller: PlayerController) {
                                         tracks = tracks,
                                         currentIndex = currentIndex,
                                         isPlaying = isPlaying,
+                                        libraryTab = libraryTab,
+                                        onLibraryTabChange = { libraryTab = it },
+                                        libraryGroup = libraryGroup,
+                                        onLibraryGroupChange = { libraryGroup = it },
+                                        miniBarHidden = miniBarHidden,
+                                        onMiniBarDismiss = { miniBarHidden = true },
                                         onOpenPlayer = { tab = 0 },
                                         sharedTransitionScope = this@SharedTransitionLayout,
                                         animatedVisibilityScope = this,
@@ -2500,8 +2532,11 @@ fun NowPlayingScreen(
         // Artwork — shared-element morph + Prismal glass frame, content flips.
         with(sharedTransitionScope) {
             Box(
+                // v1.3.10 — art 280 -> 200.dp: on his phone the transport
+                // bar sat below the fold and needed a scroll to reach.
+                // Smaller art puts play / queue / volume on screen.
                 modifier = Modifier
-                    .size(280.dp)
+                    .size(200.dp)
                     .sharedElement(artState, animatedVisibilityScope),
             ) {
                 GlassBox(backdrop = backdrop, corner = 28.dp, modifier = Modifier.fillMaxSize()) {
@@ -2545,7 +2580,7 @@ fun NowPlayingScreen(
                             val discArt = rememberArtworkBitmap(track)
                             Box(
                                 modifier = Modifier
-                                    .size(232.dp)
+                                    .size(168.dp)
                                     .graphicsLayer {
                                         rotationZ = rotation.value
                                         scaleX = pulse
@@ -2646,7 +2681,7 @@ fun NowPlayingScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Title + artist in a glass pill (title morphs with the mini bar).
         with(sharedTransitionScope) {
@@ -2674,7 +2709,7 @@ fun NowPlayingScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Seek — animated wavy line (Android 13 media style).
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -2747,7 +2782,7 @@ fun NowPlayingScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Controls — one liquid-glass bar: previous / big play-pause / next.
         // v1.2 FIX (user's screenshot): the play button hung below the bar
@@ -2801,7 +2836,7 @@ fun NowPlayingScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // v1.2 — quick actions: queue, sleep timer, equalizer, speed, lyrics.
         Row(

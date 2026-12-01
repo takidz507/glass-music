@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
@@ -118,6 +119,18 @@ fun LibraryScreen(
     titleState: SharedTransitionScope.SharedContentState,
     backdrop: PrismalBackdrop,
     modifier: Modifier = Modifier,
+    // v1.3.10 — Library navigation state, hoisted to MainActivity:
+    // AnimatedContent disposes the Library when the tab changes, so the
+    // page you were on (e.g. Albums → GlassMusic) was lost on every visit
+    // to Now Playing. Hoisted, the Library comes back to the exact page.
+    libraryTab: LibTab = LibTab.SONGS,
+    onLibraryTabChange: (LibTab) -> Unit = {},
+    libraryGroup: Pair<LibTab, String>? = null,
+    onLibraryGroupChange: (Pair<LibTab, String>?) -> Unit = {},
+    // v1.3.10 — mini-player close (his screenshot: the X goes on the
+    // mini bar, NOT on song rows — the row X was my misreading).
+    miniBarHidden: Boolean = false,
+    onMiniBarDismiss: () -> Unit = {},
 ) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
@@ -156,9 +169,9 @@ fun LibraryScreen(
     // v1.2.2 — play counts drive the Top tab; collect so it recomputes.
     val playCounts by controller.playCounts.collectAsState()
     var query by remember { mutableStateOf("") }
-    var tab by remember { mutableStateOf(LibTab.SONGS) }
+    val tab = libraryTab
     var sort by remember { mutableStateOf(SortMode.TITLE) }
-    var group by remember { mutableStateOf<Pair<LibTab, String>?>(null) }
+    val group = libraryGroup
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var renameTarget by remember { mutableStateOf<PlayableTrack?>(null) }
     var detailsTarget by remember { mutableStateOf<PlayableTrack?>(null) }
@@ -293,7 +306,7 @@ fun LibraryScreen(
     }
 
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
-    BackHandler(enabled = selection.isEmpty() && group != null) { group = null }
+    BackHandler(enabled = selection.isEmpty() && group != null) { onLibraryGroupChange(null) }
     BackHandler(enabled = selection.isEmpty() && group == null && openPlaylist != null) { openPlaylist = null }
 
     val byId = tracks.associateBy { it.id }
@@ -475,8 +488,8 @@ fun LibraryScreen(
                         LibTab.TOP -> "Top"
                     }
                     GlassChip(label, tab == t && group == null) {
-                        tab = t
-                        group = null
+                        onLibraryTabChange(t)
+                        onLibraryGroupChange(null)
                     }
                 }
             }
@@ -486,6 +499,9 @@ fun LibraryScreen(
                 // v1.3 — Library cards (like the reference app): Recently
                 // played, Liked songs, Local / Offline — glass cards on
                 // the same pure-black background, tappable to each list.
+                // v1.3.10 — Downloads card: every downloaded track lives
+                // in the GlassMusic folder (old downloads too — the
+                // "Downloads" album tag only exists from v1.3.8 on).
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -495,7 +511,7 @@ fun LibraryScreen(
                         iconBg = listOf(Color(0xFF8B5CF6), Color(0xFF6366F1)),
                         label = "Recently played",
                         count = "${recentTracks.size} song${if (recentTracks.size == 1) "" else "s"}",
-                        onClick = { tab = LibTab.RECENT },
+                        onClick = { onLibraryTabChange(LibTab.RECENT) },
                         modifier = Modifier.weight(1f),
                     )
                     LibraryCard(
@@ -503,7 +519,7 @@ fun LibraryScreen(
                         iconBg = listOf(Color(0xFFEF4444), Color(0xFFDC2626)),
                         label = "Liked songs",
                         count = "${likedTracks.size} song${if (likedTracks.size == 1) "" else "s"}",
-                        onClick = { tab = LibTab.LIKED },
+                        onClick = { onLibraryTabChange(LibTab.LIKED) },
                         modifier = Modifier.weight(1f),
                     )
                     LibraryCard(
@@ -512,6 +528,17 @@ fun LibraryScreen(
                         label = "Local / Offline",
                         count = "${tracks.count { !it.isDemo }} songs",
                         onClick = { /* already on Songs */ },
+                        modifier = Modifier.weight(1f),
+                    )
+                    LibraryCard(
+                        icon = Icons.Filled.DownloadDone,
+                        iconBg = listOf(Color(0xFF10B981), Color(0xFF059669)),
+                        label = "Downloads",
+                        count = "${tracks.count { it.folder == "GlassMusic" }} songs",
+                        onClick = {
+                            onLibraryTabChange(LibTab.FOLDERS)
+                            onLibraryGroupChange(LibTab.FOLDERS to "GlassMusic")
+                        },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -528,7 +555,7 @@ fun LibraryScreen(
         // Group drill-in header.
         if (group != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { group = null }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { onLibraryGroupChange(null) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Filled.ArrowBack, "Back", tint = palette.text)
                 }
                 Text(
@@ -574,7 +601,6 @@ fun LibraryScreen(
             tab == LibTab.SONGS -> {
                 TrackList(
                     tracks = queryFiltered(sortedSongs),
-                    onDelete = { requestDelete(listOf(it)) },
                     allTracks = tracks,
                     currentIndex = currentIndex,
                     isPlaying = isPlaying,
@@ -852,7 +878,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .background(palette.rowBg, RoundedCornerShape(16.dp))
                                         .clip(RoundedCornerShape(16.dp))
-                                        .clickable { group = LibTab.ARTISTS to name }
+                                        .clickable { onLibraryGroupChange(LibTab.ARTISTS to name) }
                                         .padding(12.dp)
                                         .width(140.dp),
                                 ) {
@@ -925,7 +951,7 @@ fun LibraryScreen(
                                 .fillMaxWidth()
                                 .background(palette.rowBg, RoundedCornerShape(16.dp))
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { group = tab to name }
+                                .clickable { onLibraryGroupChange(tab to name) }
                                 .padding(12.dp),
                         ) {
                             // v1.3 — real art of the first member.
@@ -962,7 +988,7 @@ fun LibraryScreen(
         }
 
         // Mini now-playing bar — artwork + title morph into Now Playing.
-        if (currentTrack != null) {
+        if (currentTrack != null && !miniBarHidden) {
             Spacer(modifier = Modifier.height(12.dp))
             with(sharedTransitionScope) {
                 GlassBox(
@@ -1008,6 +1034,17 @@ fun LibraryScreen(
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = palette.text,
                                 modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        // v1.3.10 — close the mini bar: stops playback and
+                        // hides the bar until the next play starts.
+                        IconButton(onClick = {
+                            if (isPlaying) controller.togglePlayPause()
+                            onMiniBarDismiss()
+                        }) {
+                            Icon(
+                                Icons.Filled.Close, "Close player",
+                                tint = palette.textSecondary, modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -1373,9 +1410,6 @@ private fun TrackList(
     modifier: Modifier = Modifier,
     emptyText: String? = null,
     onRemoveFromPlaylist: ((PlayableTrack) -> Unit)? = null,
-    // v1.3.9 — X button on the row: removes the track (his order). Wired
-    // only on the Songs tab; playlists keep their own remove button.
-    onDelete: ((PlayableTrack) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val palette = LocalGlassPalette.current
@@ -1532,14 +1566,6 @@ private fun TrackList(
                         modifier = Modifier.size(36.dp),
                     ) {
                         Icon(Icons.Filled.Close, "Remove from playlist", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (onDelete != null && !track.isDemo) {
-                    IconButton(
-                        onClick = { onDelete(track) },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(Icons.Filled.Close, "Remove", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
                     }
                 }
             }

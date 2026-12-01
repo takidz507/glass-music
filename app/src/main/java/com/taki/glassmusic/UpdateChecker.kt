@@ -53,7 +53,7 @@ suspend fun fetchLatestRelease(currentVersion: String): UpdateState =
             val conn = (URL(UPDATE_RELEASES_URL).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 15_000
-                setRequestProperty("User-Agent", "GlassMusic/1.3.9 (Android)")
+                setRequestProperty("User-Agent", "GlassMusic/1.3.10 (Android)")
                 setRequestProperty("Accept", "application/vnd.github+json")
             }
             when (conn.responseCode) {
@@ -93,7 +93,7 @@ suspend fun downloadUpdateApk(
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.9 (Android)")
+            setRequestProperty("User-Agent", "GlassMusic/1.3.10 (Android)")
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
