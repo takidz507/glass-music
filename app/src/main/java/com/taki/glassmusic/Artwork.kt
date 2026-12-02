@@ -102,7 +102,7 @@ suspend fun loadRemoteArtwork(context: Context, track: PlayableTrack): Bitmap? =
             val conn = url.openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 8_000
             conn.readTimeout = 10_000
-            conn.setRequestProperty("User-Agent", "GlassMusic/1.3.22 (Android)")
+            conn.setRequestProperty("User-Agent", "GlassMusic/1.3.23 (Android)")
             if (conn.responseCode != 200) return@withContext null
             val bytes = conn.inputStream.use { it.readBytes() }
             val bmp = decodeSampled(bytes, 512)

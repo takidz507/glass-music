@@ -234,7 +234,7 @@ fun SettingsScreen(
         GlassBox(backdrop = backdrop, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(
-                    "Glass Music 1.3.22",
+                    "Glass Music 1.3.23",
                     color = palette.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,

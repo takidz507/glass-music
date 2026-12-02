@@ -233,6 +233,9 @@ data class PlayableTrack(
     // or a full track from Audius/Jamendo). Empty for local tracks.
     val artworkUrl: String = "",
     val streamUrl: String = "",
+    // v1.3.23 — the User-Agent googlevideo expects for this stream URL
+    // (VISIONOS UA for VISIONOS-resolved YouTube URLs). Empty = APP_UA.
+    val streamUserAgent: String = "",
 )
 
 val DEMO_TRACKS = listOf(
@@ -1482,7 +1485,10 @@ class PlayerController(private val app: Application) {
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(exoCache())
             .setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.22 (Android)"),
+                // v1.3.23 — the stream's own UA: a VISIONOS-resolved URL
+                // MUST be fetched with the VISIONOS UA (googlevideo
+                // checks it); everything else uses the app UA.
+                DefaultHttpDataSource.Factory().setUserAgent(track.streamUserAgent.ifBlank { APP_UA }),
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val exo = ExoPlayer.Builder(app.applicationContext)
@@ -1558,20 +1564,32 @@ class PlayerController(private val app: Application) {
                 // instances, same bot wall). Toast only when all
                 // four fail. Privacy note: the instance sees his
                 // IP + the video IDs he plays (no account).
-                if (allowRetry && track.id.startsWith("innertube:") && fallback < 4) {
-                    val videoId = track.id.removePrefix("innertube:")
+                // v1.3.23 — BUG FIX: the chain NEVER ran in 1.3.20–1.3.22.
+                // PlayableTrack ids are "online:innertube:<id>" (the
+                // "online:" prefix is added by toPlayableTrack), so
+                // startsWith("innertube:") was always false and every
+                // 403 was a first-attempt failure — the IOS step and the
+                // proxy steps never executed. contains + substringAfter
+                // fix it. (The two Loading/403 cycles in his 07:49 video
+                // were two separate taps, not the chain.)
+                if (allowRetry && track.id.contains("innertube:") && fallback < 4) {
+                    val videoId = track.id.substringAfter("innertube:")
                     val step = fallback
                     scope.launch {
                         val fresh = withContext(Dispatchers.IO) {
                             when (step) {
+                                // v1.3.23 — step 0 is now VISIONOS-first
+                                // (resolveInnerTubeStream tries VISIONOS,
+                                // then ANDROID, then IOS) with the right
+                                // UA carried through.
                                 0 -> resolveInnerTubeStream(videoId, lowBitrate = true)
                                 1 -> resolveInnerTubeStreamIOS(videoId, lowBitrate = true)
-                                2 -> "https://yt.chocolatemoo53.com/latest_version?id=$videoId&itag=139&local=true"
-                                else -> "https://yt.chocolatemoo53.com/latest_version?id=$videoId&itag=251&local=true"
+                                2 -> ResolvedStream("https://yt.chocolatemoo53.com/latest_version?id=$videoId&itag=139&local=true", APP_UA)
+                                else -> ResolvedStream("https://yt.chocolatemoo53.com/latest_version?id=$videoId&itag=251&local=true", APP_UA)
                             }
                         }
                         if (fresh != null) {
-                            playOnlineTrack(track.copy(streamUrl = fresh), allowRetry = true, fallback = fallback + 1)
+                            playOnlineTrack(track.copy(streamUrl = fresh.url, streamUserAgent = fresh.userAgent), allowRetry = true, fallback = fallback + 1)
                         } else {
                             failToast()
                         }

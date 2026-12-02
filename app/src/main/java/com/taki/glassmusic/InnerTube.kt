@@ -50,6 +50,29 @@ private const val YTM_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+/** v1.3.23 — the app's own User-Agent for stream fetches (ANDROID/IOS
+ * URLs, downloads, ExoPlayer). Single source of truth; the version
+ * bump sed keeps this in step. */
+internal const val APP_UA = "GlassMusic/1.3.23 (Android)"
+
+/**
+ * v1.3.23 — VISIONOS (Apple Vision Pro client), from the Reddit/GitHub
+ * research 2026-12-02: the strongest zero-setup path left. yt-dlp's
+ * signed-out default since 18 Aug 2026, NewPipeExtractor 0.27.0,
+ * InterTune (measured: VISIONOS returned a full 6.13 MB track where
+ * IOS stopped at 1.05 MB). YouTube does not demand a PO token from
+ * this client, so its URLs are exempt from the ~1 MB googlevideo wall
+ * that 403s ANDROID/IOS URLs. My own 2026-12-02 VISIONOS test was
+ * WRONG (v1.02 on music.youtube.com) — the working recipe is 1.04 on
+ * youtubei.googleapis.com with the device strings below. Treat it as
+ * a window that can close, not a permanent exemption.
+ * googlevideo checks the issuing client's UA on the stream fetch, so
+ * a VISIONOS URL MUST be fetched with VISIONOS_UA (see ResolvedStream).
+ */
+private const val VISIONOS_BASE = "https://youtubei.googleapis.com/youtubei/v1/"
+private const val VISIONOS_UA =
+    "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; en_US)"
+
 /** ytmusicapi's WEB_REMIX client version: "1.<today UTC yyyyMMdd>.01.00". */
 private fun innerTubeClientVersion(): String {
     val today = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyyMMdd"))
@@ -320,26 +343,153 @@ private suspend fun searchWithClient(
 // LOWEST bitrate (139 AAC 48k first), while downloads keep the BEST
 // quality (the file is kept). Same resolver serves both; only the pick
 // differs.
-suspend fun resolveInnerTubeStream(videoId: String, lowBitrate: Boolean = false): String? {
+/**
+ * v1.3.23 — a resolved stream URL plus the User-Agent googlevideo
+ * expects for it. ANDROID/IOS URLs use APP_UA; VISIONOS URLs MUST
+ * use VISIONOS_UA (the URL carries c= for the issuing client and
+ * googlevideo checks the UA). Callers must carry both through to the
+ * player and the downloader — a URL fetched with the wrong UA 403s.
+ */
+data class ResolvedStream(val url: String, val userAgent: String)
+
+/** v1.3.23 — visitorData, fetched once per app run from /visitor_id
+ * (same VISIONOS client) and reused; best-effort, never fatal. */
+private var cachedVisitorData: String? = null
+
+suspend fun resolveInnerTubeStream(videoId: String, lowBitrate: Boolean = false): ResolvedStream? {
     if (videoId.isBlank()) return null
-    // v1.3.12 — ROOT CAUSE, verified live 2026-12-01 from this VM:
-    // WEB_REMIX player now returns UNPLAYABLE ("The page needs to be
-    // reloaded.") for EVERY video, and ANDROID 19.09.37 gets HTTP 400
-    // (YouTube rejects outdated client versions). ANDROID 20.10.37
-    // returns OK with direct audio URLs on all test videos (Quran +
-    // mainstream, best ~142-272k).
-    // v1.3.18 — BACK TO SEQUENTIAL, ANDROID first, IOS fallback only.
-    // The 1.3.13 parallel race (3 clients at once) was a mistake on his
-    // connection: 3 x ~80 KB fighting over one 2 KB/s pipe, and a
-    // cancelled coroutine does NOT abort a blocking HttpURLConnection
-    // read, so the losers kept eating his bandwidth while the audio
-    // tried to buffer. WEB_REMIX is dropped from the player race
-    // entirely — it is dead (UNPLAYABLE always). With gzip the ANDROID
-    // response is ~16 KB, so sequential is fast now.
-    // NOTE: YouTube raises its minimum client version over time — if
-    // playback breaks again, bump these versions first.
-    return resolveWithClient(videoId, "ANDROID", "20.10.37", lowBitrate)
-        ?: resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)
+    // v1.3.23 — VISIONOS FIRST (Reddit/GitHub research 2026-12-02):
+    // the only client exempt from the PO-token wall. Then ANDROID,
+    // then IOS (their URLs still 403 on his network, but they cost
+    // little and work on networks that are not flagged).
+    // v1.3.12 — WEB_REMIX is dead (UNPLAYABLE always) and ANDROID
+    // 19.09.37 gets HTTP 400; ANDROID 20.10.37 returns OK. v1.3.18 —
+    // sequential, never the 1.3.13 parallel race (3 x ~80 KB fighting
+    // over one 2 KB/s pipe). NOTE: YouTube raises its minimum client
+    // version over time — if playback breaks again, bump these first.
+    resolveWithVisionOS(videoId, lowBitrate)?.let { return it }
+    resolveWithClient(videoId, "ANDROID", "20.10.37", lowBitrate)?.let {
+        return ResolvedStream(it, APP_UA)
+    }
+    resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)?.let {
+        return ResolvedStream(it, APP_UA)
+    }
+    return null
+}
+
+// --- VISIONOS (v1.3.23) ---------------------------------------------------
+
+/** Random alphanumeric string, for the VISIONOS cpn / t params. */
+private fun randomToken(length: Int): String {
+    val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    return (1..length).map { alphabet.random() }.joinToString("")
+}
+
+/** The VISIONOS client context (shared by /visitor_id and /player). */
+private fun visionosClientContext(visitor: String?): JSONObject = JSONObject().apply {
+    put("context", JSONObject().apply {
+        put("client", JSONObject().apply {
+            put("clientName", "VISIONOS")
+            put("clientVersion", "1.04")
+            put("deviceMake", "Apple")
+            put("deviceModel", "RealityDevice17,1")
+            put("osName", "visionOS")
+            put("osVersion", "26.6.0.23O770")
+            put("platform", "MOBILE")
+            put("clientScreen", "WATCH")
+            put("hl", "en")
+            put("gl", "US")
+            if (visitor != null) put("visitorData", visitor)
+        })
+    })
+}
+
+/**
+ * v1.3.23 — best-effort visitorData for the VISIONOS client. POSTs to
+ * /visitor_id with the same client context; the reply's
+ * responseContext.visitorData is sent back as X-Goog-Visitor-Id and
+ * context.client.visitorData. Cached for the app run; a failure is
+ * NOT fatal (the player call still goes out without it).
+ */
+private suspend fun fetchVisitorData(): String? = withContext(Dispatchers.IO) {
+    cachedVisitorData?.let { return@withContext it }
+    try {
+        val conn = (URL(VISIONOS_BASE + "visitor_id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", VISIONOS_UA)
+            setRequestProperty("X-Goog-Api-Format-Version", "2")
+            setRequestProperty("Accept-Encoding", "gzip")
+        }
+        conn.outputStream.use { it.write(visionosClientContext(null).toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+        val raw = conn.inputStream
+        val stream = if (conn.getHeaderField("Content-Encoding") == "gzip") GZIPInputStream(raw) else raw
+        val json = stream.bufferedReader().use { it.readText() }
+        val vd = JSONObject(json).optJSONObject("responseContext")?.optString("visitorData")
+            ?.takeIf { it.isNotBlank() }
+        cachedVisitorData = vd
+        vd
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * v1.3.23 — VISIONOS player request (the recipe from the research:
+ * youtubei.googleapis.com, client 1.04, RealityDevice17,1, visionOS
+ * 26.6.0.23O770, X-Goog-Api-Format-Version: 2, cpn + contentCheckOk +
+ * racyCheckOk, NO playbackContext/sts/PO token). Returns the raw
+ * player JSON, or null (lastResolveFailure set).
+ */
+private suspend fun visionosPlayerJson(videoId: String): String? = withContext(Dispatchers.IO) {
+    try {
+        val visitor = fetchVisitorData()
+        val body = visionosClientContext(visitor).apply {
+            put("videoId", videoId)
+            put("cpn", randomToken(16))
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+        val url = VISIONOS_BASE + "player?prettyPrint=false&t=" + randomToken(12) + "&id=" + videoId
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 60_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", VISIONOS_UA)
+            setRequestProperty("X-Goog-Api-Format-Version", "2")
+            if (visitor != null) setRequestProperty("X-Goog-Visitor-Id", visitor)
+            setRequestProperty("Accept-Encoding", "gzip")
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+            lastResolveFailure = "HTTP ${conn.responseCode}"
+            return@withContext null
+        }
+        val raw = conn.inputStream
+        val stream = if (conn.getHeaderField("Content-Encoding") == "gzip") GZIPInputStream(raw) else raw
+        stream.bufferedReader().use { it.readText() }
+    } catch (_: SocketTimeoutException) {
+        lastResolveFailure = "timeout"
+        null
+    } catch (_: Exception) {
+        lastResolveFailure = "network error"
+        null
+    }
+}
+
+/** v1.3.23 — VISIONOS resolve: player JSON -> audio URL + VISIONOS UA. */
+suspend fun resolveWithVisionOS(videoId: String, lowBitrate: Boolean = false): ResolvedStream? {
+    if (videoId.isBlank()) return null
+    val json = visionosPlayerJson(videoId) ?: return null
+    return pickAudioUrl(json, lowBitrate)?.let { ResolvedStream(it, VISIONOS_UA) }
 }
 
 // v1.3.21 — IOS-only resolve for the playback fallback chain. IOS URLs
@@ -347,9 +497,11 @@ suspend fun resolveInnerTubeStream(videoId: String, lowBitrate: Boolean = false)
 // with ANDROID), so when googlevideo 403s the ANDROID URL the IOS one
 // may still play. Verified live: IOS 20.10.37 returns OK + direct
 // audio (itags 139, 140) for the Quran video.
-suspend fun resolveInnerTubeStreamIOS(videoId: String, lowBitrate: Boolean = false): String? {
+suspend fun resolveInnerTubeStreamIOS(videoId: String, lowBitrate: Boolean = false): ResolvedStream? {
     if (videoId.isBlank()) return null
-    return resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)
+    return resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)?.let {
+        ResolvedStream(it, APP_UA)
+    }
 }
 
 private suspend fun resolveWithClient(
@@ -360,6 +512,15 @@ private suspend fun resolveWithClient(
 ): String? {
     val body = innerTubeContext(clientName, clientVersion).apply { put("videoId", videoId) }
     val json = innerTubePost("player", body) ?: return null
+    return pickAudioUrl(json, lowBitrate)
+}
+
+/**
+ * v1.3.23 — shared player-JSON -> audio-URL picker (used by the
+ * ANDROID/IOS path and by VISIONOS). Extracted from
+ * resolveWithClient; the pick logic is unchanged.
+ */
+private fun pickAudioUrl(json: String, lowBitrate: Boolean): String? {
     return try {
         val root = JSONObject(json)
         val status = root.optJSONObject("playabilityStatus")?.optString("status")

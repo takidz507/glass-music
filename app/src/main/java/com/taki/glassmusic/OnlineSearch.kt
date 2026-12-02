@@ -101,6 +101,11 @@ data class OnlineTrack(
     val artworkUrl: String,
     /** Stream URL: a 30s preview (Deezer / iTunes) or a full track (Audius/Jamendo). */
     val streamUrl: String,
+    /** v1.3.23 — the User-Agent googlevideo expects for this stream URL
+     * (VISIONOS UA for VISIONOS-resolved YouTube URLs, APP_UA
+     * otherwise). Empty = APP_UA. Carried through to the player and
+     * the downloader; a URL fetched with the wrong UA 403s. */
+    val streamUserAgent: String = "",
     val durationMs: Int,
     val isFullTrack: Boolean,
     val source: String, // "Deezer" / "iTunes" / "Audius" / "Jamendo"
@@ -120,6 +125,7 @@ data class OnlineTrack(
         isDemo = false,
         artworkUrl = artworkUrl,
         streamUrl = streamUrl,
+        streamUserAgent = streamUserAgent,
     )
 }
 
@@ -130,7 +136,7 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
             // (a 25-track Jamendo reply is ~20 KB).
             connectTimeout = 15_000
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.22 (Android)")
+            setRequestProperty("User-Agent", APP_UA)
             setRequestProperty("Accept", "application/json")
             // v1.3.18 — gzip (same win as InnerTube: JSON shrinks ~5x).
             setRequestProperty("Accept-Encoding", "gzip")
@@ -308,7 +314,7 @@ suspend fun downloadOnlineTrack(
             // v1.3.16 — 30s of no data killed downloads on his stalling
             // connection; 60s matches the resolver.
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "GlassMusic/1.3.22 (Android)")
+            setRequestProperty("User-Agent", track.streamUserAgent.ifBlank { APP_UA })
             instanceFollowRedirects = true
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext false
@@ -631,9 +637,12 @@ fun SearchScreen(
             // v1.3.5 — YouTube rows carry no stream URL at search time;
             // resolve it fresh now. If it can't be resolved, nothing is
             // downloaded and the rest of the app is untouched.
+            // v1.3.23 — the resolve returns the URL AND the UA googlevideo
+            // expects for it (VISIONOS UA for VISIONOS URLs); both travel
+            // with the track to the downloader.
             val effective = if (track.id.startsWith("innertube:")) {
-                val url = resolveInnerTubeStream(track.id.removePrefix("innertube:"))
-                if (url == null) {
+                val s = resolveInnerTubeStream(track.id.removePrefix("innertube:"))
+                if (s == null) {
                     Toast.makeText(
                         context,
                         "Couldn't get this YouTube track right now " +
@@ -642,7 +651,7 @@ fun SearchScreen(
                     ).show()
                     return@launch
                 }
-                track.copy(streamUrl = url)
+                track.copy(streamUrl = s.url, streamUserAgent = s.userAgent)
             } else {
                 track
             }
@@ -699,9 +708,12 @@ fun SearchScreen(
             // v1.3.18 — playback resolves LOW bitrate (139/249): the only
             // itags his 2-11 KB/s connection can sustain. Downloads keep
             // the best quality (see onDownload).
-            val url = resolveInnerTubeStream(track.id.removePrefix("innertube:"), lowBitrate = true)
-            if (url != null) {
-                controller.playOnlineTrack(track.toPlayableTrack().copy(streamUrl = url))
+            // v1.3.23 — the resolve returns the URL AND the UA googlevideo
+            // expects for it (VISIONOS UA for VISIONOS URLs); both travel
+            // with the track to the player.
+            val s = resolveInnerTubeStream(track.id.removePrefix("innertube:"), lowBitrate = true)
+            if (s != null) {
+                controller.playOnlineTrack(track.toPlayableTrack().copy(streamUrl = s.url, streamUserAgent = s.userAgent))
                 return@launch
             }
             val key = normalizeKey(track.title, track.artist)
