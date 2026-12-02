@@ -342,6 +342,16 @@ suspend fun resolveInnerTubeStream(videoId: String, lowBitrate: Boolean = false)
         ?: resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)
 }
 
+// v1.3.21 — IOS-only resolve for the playback fallback chain. IOS URLs
+// are a genuinely different URL (different sig, no shared enforcement
+// with ANDROID), so when googlevideo 403s the ANDROID URL the IOS one
+// may still play. Verified live: IOS 20.10.37 returns OK + direct
+// audio (itags 139, 140) for the Quran video.
+suspend fun resolveInnerTubeStreamIOS(videoId: String, lowBitrate: Boolean = false): String? {
+    if (videoId.isBlank()) return null
+    return resolveWithClient(videoId, "IOS", "20.10.37", lowBitrate)
+}
+
 private suspend fun resolveWithClient(
     videoId: String,
     clientName: String,

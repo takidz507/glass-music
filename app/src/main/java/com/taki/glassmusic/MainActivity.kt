@@ -1469,7 +1469,7 @@ class PlayerController(private val app: Application) {
         _isBuffering.value = false
     }
 
-    fun playOnlineTrack(track: PlayableTrack, allowRetry: Boolean = true) {
+    fun playOnlineTrack(track: PlayableTrack, allowRetry: Boolean = true, fallback: Int = 0) {
         releaseAudioEffects()
         player?.release()
         player = null
@@ -1482,7 +1482,7 @@ class PlayerController(private val app: Application) {
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(exoCache())
             .setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.20 (Android)"),
+                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.21 (Android)"),
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val exo = ExoPlayer.Builder(app.applicationContext)
@@ -1540,21 +1540,27 @@ class PlayerController(private val app: Application) {
                         Toast.LENGTH_LONG,
                     ).show()
                 }
-                if (allowRetry && track.id.startsWith("innertube:")) {
-                    // v1.3.20 — the stream URL is bound to the IP that
-                    // resolved it. On mobile data the IP can rotate
-                    // between resolve and play, so googlevideo answers
-                    // 403 to the stale URL (his 1.3.19 screenshot).
-                    // Re-resolve FRESH (new URL, current IP) and retry
-                    // once on it; the old same-URL retry could never
-                    // fix a 403. Only one retry, then the toast.
+                // v1.3.21 — fallback chain for YouTube playback
+                // failures (his 403): each step re-resolves a FRESH
+                // URL from a different source, because a stale,
+                // IP-bound or client-enforced URL can't be fixed by
+                // replaying it. 0 = ANDROID low-bitrate (fresh URL,
+                // current IP), 1 = IOS low-bitrate (different client,
+                // different signature), 2 = ANDROID best quality.
+                // Toast only when all three fail.
+                if (allowRetry && track.id.startsWith("innertube:") && fallback < 3) {
                     val videoId = track.id.removePrefix("innertube:")
+                    val step = fallback
                     scope.launch {
                         val fresh = withContext(Dispatchers.IO) {
-                            resolveInnerTubeStream(videoId, lowBitrate = true)
+                            when (step) {
+                                0 -> resolveInnerTubeStream(videoId, lowBitrate = true)
+                                1 -> resolveInnerTubeStreamIOS(videoId, lowBitrate = true)
+                                else -> resolveInnerTubeStream(videoId, lowBitrate = false)
+                            }
                         }
                         if (fresh != null) {
-                            playOnlineTrack(track.copy(streamUrl = fresh), allowRetry = false)
+                            playOnlineTrack(track.copy(streamUrl = fresh), allowRetry = true, fallback = fallback + 1)
                         } else {
                             failToast()
                         }
