@@ -234,13 +234,13 @@ fun SettingsScreen(
         GlassBox(backdrop = backdrop, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(
-                    "Glass Music 1.3.21",
+                    "Glass Music 1.3.22",
                     color = palette.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = InterFamily,
                 )
-                SettingsNote("Version code 27 • Prismal liquid glass • Inter")
+                SettingsNote("Version code 28 • Prismal liquid glass • Inter")
             }
         }
         Spacer(modifier = Modifier.height(14.dp))

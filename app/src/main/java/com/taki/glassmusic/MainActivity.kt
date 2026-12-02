@@ -1482,7 +1482,7 @@ class PlayerController(private val app: Application) {
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(exoCache())
             .setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.21 (Android)"),
+                DefaultHttpDataSource.Factory().setUserAgent("GlassMusic/1.3.22 (Android)"),
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val exo = ExoPlayer.Builder(app.applicationContext)
@@ -1540,15 +1540,25 @@ class PlayerController(private val app: Application) {
                         Toast.LENGTH_LONG,
                     ).show()
                 }
-                // v1.3.21 — fallback chain for YouTube playback
-                // failures (his 403): each step re-resolves a FRESH
-                // URL from a different source, because a stale,
-                // IP-bound or client-enforced URL can't be fixed by
-                // replaying it. 0 = ANDROID low-bitrate (fresh URL,
-                // current IP), 1 = IOS low-bitrate (different client,
-                // different signature), 2 = ANDROID best quality.
-                // Toast only when all three fail.
-                if (allowRetry && track.id.startsWith("innertube:") && fallback < 3) {
+                // v1.3.21/1.3.22 — fallback chain for YouTube
+                // playback failures (his 403): each step tries a
+                // different source, because a stale, IP-bound or
+                // client-enforced URL can't be fixed by replaying
+                // it. 0 = ANDROID low-bitrate (fresh URL, current
+                // IP), 1 = IOS low-bitrate (different client,
+                // different signature), 2 = Invidious proxy itag
+                // 139, 3 = Invidious proxy itag 251 (best quality).
+                // The proxy (step 2/3) is the only step that does
+                // NOT fetch from googlevideo with his IP: the
+                // instance fetches the audio with ITS IP and
+                // re-serves it (verified live 2026-12-02 on 3
+                // videos, 206 + real audio, with the app's UA).
+                // Only one public instance verified working:
+                // yt.chocolatemoo53.com (Piped is dead: 0/8
+                // instances, same bot wall). Toast only when all
+                // four fail. Privacy note: the instance sees his
+                // IP + the video IDs he plays (no account).
+                if (allowRetry && track.id.startsWith("innertube:") && fallback < 4) {
                     val videoId = track.id.removePrefix("innertube:")
                     val step = fallback
                     scope.launch {
@@ -1556,7 +1566,8 @@ class PlayerController(private val app: Application) {
                             when (step) {
                                 0 -> resolveInnerTubeStream(videoId, lowBitrate = true)
                                 1 -> resolveInnerTubeStreamIOS(videoId, lowBitrate = true)
-                                else -> resolveInnerTubeStream(videoId, lowBitrate = false)
+                                2 -> "https://yt.chocolatemoo53.com/latest_version?id=$videoId&itag=139&local=true"
+                                else -> "https://yt.chocolatemoo53.com/latest_version?id=$videoId&itag=251&local=true"
                             }
                         }
                         if (fresh != null) {

@@ -27,8 +27,8 @@ android {
         applicationId = "com.taki.glassmusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "1.3.21"
+        versionCode = 28
+        versionName = "1.3.22"
     }
 
     if (glassSigningProps.containsKey("storeFile")) {
